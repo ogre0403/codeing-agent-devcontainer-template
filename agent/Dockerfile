@@ -76,7 +76,7 @@ RUN sed -i 's|_make-parseMakefile < \$file|_make-parseMakefile < "\$file" 2>/dev
 RUN if [ "${INSTALL_PYTHON}" == "true" ]; then \
 		apk add --no-cache python3 py3-pip; \
 		python3 -m venv /root/.venv; \
-		/root/.venv/bin/pip install git+https://opendev.org/openstack/python-openstackclient@stable/2025.1; \
+		/root/.venv/bin/pip install git+https://opendev.org/openstack/python-openstackclient@stable/2026.1; \
 	fi
 
 RUN case "${TARGETARCH}" in \
