@@ -98,6 +98,8 @@ RUN npm install -g @officecli/officecli && \
 
 RUN	npm install --global yarn
 
+RUN npm i chrome-devtools-mcp@latest -g
+
 ENV PATH="/usr/local/go/bin:/root/.opencode/bin:/root/.local/bin:${PATH}" \
 	LANG="C.UTF-8" \
 	LANGUAGE="C.UTF-8" \

@@ -76,6 +76,7 @@
 	},
 	"mounts": [
 		"source=opencode_setting,target=/root/.local,type=volume",
+		"source=opencode_config,target=/root/.config/opencode/,type=volume",
 		"source=claude_setting,target=/root/.claude_setting,type=volume",
 		"source=codex_setting,target=/root/.codex,type=volume",
 		"source=agent_setting,target=/root/.agents,type=volume",

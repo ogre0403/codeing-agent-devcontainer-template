@@ -84,6 +84,7 @@ coding-agent() {
     -v claude_setting:/root/.claude_setting \
     -v codex_setting:/root/.codex \
     -v agent_setting:/root/.agents \
+    -v opencode_config:/root/.config/opencode \
     -v "$PWD":/workspaces/"$dir_name" \
     "${workspace_mounts[@]}" \
     -v /var/run/docker.sock:/var/run/docker.sock \
