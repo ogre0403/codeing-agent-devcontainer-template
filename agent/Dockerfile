@@ -91,7 +91,7 @@ RUN npm install --global \
 		@anthropic-ai/claude-code \
 		@fission-ai/openspec@latest \
 		@openai/codex && \
-	curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path
+	curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
 
 RUN npm install -g @officecli/officecli && \
     apk add icu-libs
