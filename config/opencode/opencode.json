@@ -5,8 +5,41 @@
             "type": "local",
             "command":[
                 "chrome-devtools-mcp",
-                "--browserUrl=http://127.0.0.1:9222"
+                "--browserUrl=http://0.250.250.254:9222"
             ]
         }
+    },
+   "providers": {
+    "vertex-api-key": {
+      "package": "aisdk:@ai-sdk/google",
+      "name": "NCHC_Google_Vertex",
+      "settings": {
+        "baseURL": "https://aiplatform.googleapis.com/v1/projects/nchcgpu/locations/global/publishers/google",
+        "apiKey": "{env:NCHC_VERTEX_KEY}"
+      },
+      "models": {
+        "gemini-4-hydrogen": {
+          "name": "Gemini 4 Hydrogen (NCHC)",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          }
+        },
+        "gemini-4-neon": {
+          "name": "Gemini 4 Neon (NCHC)",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          }
+        },
+        "gemini-4-carbon": {
+          "name": "Gemini 4 Carbon (NCHC)",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          }
+        }
+      }
     }
+  } 
 }
