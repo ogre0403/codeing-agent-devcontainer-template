@@ -1,31 +1,101 @@
-FROM node:26-alpine
+FROM node:26-trixie
 
 ARG INSTALL_PYTHON=false
 ARG GO_VERSION=1.24.5
 ARG GIT_USER_NAME
 ARG GIT_USER_EMAIL
 ARG TARGETARCH
+ARG LAZYGIT_VERSION=0.55.1
+ARG NVIM_VERSION=0.12.3
+ARG FZF_VERSION=0.73.1
+ARG FD_VERSION=10.4.2
+ARG NPM_PKG_VER_NEOVIM=5.4.0
+ARG NPM_PKG_VER_TREE_SITTER=0.26.9
 
-RUN sed -i 's|https://dl-cdn.alpinelinux.org/alpine|https://alpine.cs.nycu.edu.tw|g' /etc/apk/repositories
+# 1. Use a mirror for Debian package repositories.
+RUN sed -i.bak 's|^URIs: http://deb\.debian\.org/debian$|URIs: http://free.nchc.org.tw/debian|' /etc/apt/sources.list.d/*.sources
 
-RUN apk add --no-cache \
-		bash \
-		bubblewrap \
-		curl \
-		docker \
-		docker-compose \
-		git \
-		lazygit \
-		less \
-		make \
-		ripgrep \
-		tmux \
-		tzdata \
-		procps \
-		chromium \
-		font-noto-cjk \
-		zsh-vcs && \
-	sh -c "$(wget -O- https://github.com/deluan/zsh-in-docker/releases/download/v1.2.1/zsh-in-docker.sh)" -- \
+# 2. Install packages provided by the Debian repositories.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+	bash \
+	bubblewrap \
+	ca-certificates \
+	chromium \
+	curl \
+	fonts-noto-cjk \
+	gcc \
+	git \
+	less \
+	libicu-dev \
+	make \
+	procps \
+	ripgrep \
+	tmux \
+	tzdata \
+	unzip \
+	wget \
+	zsh && \
+	apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# 3. Install Docker Engine and plugins from Docker's official repository.
+RUN install -m 0755 -d /etc/apt/keyrings && \
+	curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && \
+	chmod a+r /etc/apt/keyrings/docker.asc && \
+	echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list && \
+	apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		containerd.io \
+		docker-buildx-plugin \
+		docker-ce \
+		docker-ce-cli \
+		docker-compose-plugin && \
+	apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# 4. Install lazygit from its GitHub release.
+RUN case "${TARGETARCH}" in \
+		amd64) lazygit_arch=x86_64 ;; \
+		arm64) lazygit_arch=arm64 ;; \
+		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+	esac && \
+	curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v${LAZYGIT_VERSION}/lazygit_${LAZYGIT_VERSION}_Linux_${lazygit_arch}.tar.gz" \
+		| tar -xz -C /usr/local/bin lazygit
+
+# 5. Install Neovim, fzf, fd, plugins, tools, and Lua configuration.
+RUN case "${TARGETARCH}" in \
+		arm64) \
+			nvim_arch=linux-arm64 \
+			fzf_arch=linux_arm64 \
+			fd_arch=aarch64-unknown-linux-gnu \
+			;; \
+		amd64) \
+			nvim_arch=linux-x86_64 \
+			fzf_arch=linux_amd64 \
+			fd_arch=x86_64-unknown-linux-gnu \
+			;; \
+		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+	esac && \
+	curl -fL "https://github.com/neovim/neovim/releases/download/v${NVIM_VERSION}/nvim-${nvim_arch}.tar.gz" -o /nvim-linux.tar.gz && \
+	curl -fL "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-${fzf_arch}.tar.gz" -o /fzf.tar.gz && \
+	curl -fL "https://github.com/sharkdp/fd/releases/download/v${FD_VERSION}/fd-v${FD_VERSION}-${fd_arch}.tar.gz" -o /fd.tar.gz && \
+	rm -rf /opt/nvim-linux /opt/fzf /opt/fd /opt/nvim && \
+	mkdir -p /opt/nvim-linux /opt/fzf /opt/fd && \
+	chmod a+rX /opt/nvim-linux /opt/fzf /opt/fd && \
+	tar -C /opt/nvim-linux --strip-components=1 -xzf /nvim-linux.tar.gz && \
+	ln -sfn /opt/nvim-linux/bin/nvim /usr/local/bin/nvim && \
+	tar -C /opt/fzf -xzf /fzf.tar.gz && \
+	ln -sfn /opt/fzf/fzf /usr/local/bin/fzf && \
+	tar -C /opt/fd --strip-components=1 -xzf /fd.tar.gz && \
+	ln -sfn /opt/fd/fd /usr/local/bin/fd && \
+	rm -f /nvim-linux.tar.gz /fzf.tar.gz /fd.tar.gz && \
+	XDG_CONFIG_HOME=/opt npm install --global \
+		neovim@${NPM_PKG_VER_NEOVIM} \
+		tree-sitter-cli@${NPM_PKG_VER_TREE_SITTER} && \
+	git clone --depth 1 https://github.com/ogre0403/kickstart-modular.nvim.git /opt/nvim && \
+	XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall lua-language-server stylua' +qall && \
+	XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall bash-language-server shfmt' +qall && \
+	XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall yaml-language-server' +qall
+
+# 6. Install zsh-in-docker and configure Oh My Zsh.
+RUN sh -c "$(wget -O- https://github.com/deluan/zsh-in-docker/releases/download/v1.2.1/zsh-in-docker.sh)" -- \
 	-t agnoster \
 	-p git \
 	-p z \
@@ -68,15 +138,15 @@ RUN sed -i '/## Main/i prompt_newline() { \n\
 }' /root/.oh-my-zsh/themes/agnoster.zsh-theme && \
 	sed -i 's/  prompt_hg/  prompt_hg\n  prompt_newline/' /root/.oh-my-zsh/themes/agnoster.zsh-theme
 
-# A bind-mounted workspace can change between _make's readability check and
-# its input redirection. Do not show a completion error in that race.
-RUN sed -i 's|_make-parseMakefile < \$file|_make-parseMakefile < "\$file" 2>/dev/null|g' \
-	/usr/share/zsh/functions/Completion/Unix/_make
+# Match actual makefile names on bind mounts and retry if opening a candidate fails.
+COPY patch-make-completion.js /tmp/patch-make-completion.js
+RUN node /tmp/patch-make-completion.js && rm /tmp/patch-make-completion.js
 
-RUN if [ "${INSTALL_PYTHON}" == "true" ]; then \
-		apk add --no-cache python3 py3-pip; \
-		python3 -m venv /root/.venv; \
-		/root/.venv/bin/pip install git+https://opendev.org/openstack/python-openstackclient@stable/2026.1; \
+RUN if [ "${INSTALL_PYTHON}" = "true" ]; then \
+		apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 python3-pip python3-venv && \
+		python3 -m venv /root/.venv && \
+		/root/.venv/bin/pip install git+https://opendev.org/openstack/python-openstackclient@stable/2026.1 && \
+		apt-get clean && rm -rf /var/lib/apt/lists/*; \
 	fi
 
 RUN case "${TARGETARCH}" in \
@@ -93,14 +163,14 @@ RUN npm install --global \
 		@openai/codex && \
 	curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
 
-RUN npm install -g @officecli/officecli && \
-    apk add icu-libs
+RUN npm install -g @officecli/officecli
 
 RUN	npm install --global yarn
 
 RUN npm i chrome-devtools-mcp@latest -g
 
 ENV PATH="/usr/local/go/bin:/root/.opencode/bin:/root/.local/bin:${PATH}" \
+	XDG_CONFIG_HOME="/opt" \
 	LANG="C.UTF-8" \
 	LANGUAGE="C.UTF-8" \
 	LC_CTYPE="C.UTF-8" \
@@ -109,13 +179,15 @@ ENV PATH="/usr/local/go/bin:/root/.opencode/bin:/root/.local/bin:${PATH}" \
 
 RUN for profile in /root/.profile /root/.zprofile /root/.zshrc; do \
 		printf '%s\n' 'export PATH="/usr/local/go/bin:/root/.opencode/bin:/root/.local/bin:$PATH"' >> "$profile"; \
+		printf '%s\n' "alias oc='opencode --auto'" "alias os='openstack'" >> "$profile"; \
 	done && \
 	printf '%s\n' 'if [ -f /root/.venv/bin/activate ]; then . /root/.venv/bin/activate; fi' >> /root/.zprofile
 
 RUN curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh \
-    | sed 's/aarch64-unknown-linux-gnu/x86_64-unknown-linux-musl/g' \
-    | sh && \
-    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+	| RTK_INSTALL_DIR=/usr/local/bin sh
+
+RUN curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh \
+	| CODEGRAPH_BIN_DIR=/usr/local/bin sh
 
 COPY tmux.conf /root/.tmux.conf
 
