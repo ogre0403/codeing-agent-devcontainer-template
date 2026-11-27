@@ -139,7 +139,7 @@ RUN sed -i '/## Main/i prompt_newline() { \n\
 	sed -i 's/  prompt_hg/  prompt_hg\n  prompt_newline/' /root/.oh-my-zsh/themes/agnoster.zsh-theme
 
 # Match actual makefile names on bind mounts and retry if opening a candidate fails.
-COPY patch-make-completion.js /tmp/patch-make-completion.js
+COPY agent/patch-make-completion.js /tmp/patch-make-completion.js
 RUN node /tmp/patch-make-completion.js && rm /tmp/patch-make-completion.js
 
 RUN if [ "${INSTALL_PYTHON}" = "true" ]; then \
@@ -189,10 +189,11 @@ RUN curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/in
 RUN curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh \
 	| CODEGRAPH_BIN_DIR=/usr/local/bin sh
 
-COPY tmux.conf /root/.tmux.conf
+COPY agent/tmux.conf /root/.tmux.conf
 
-COPY entrypoint.sh /usr/local/bin/agent-entrypoint
-COPY install_skills.sh /usr/local/bin/install_skills.sh
+COPY agent/entrypoint.sh /usr/local/bin/agent-entrypoint
+COPY agent/install_skills.sh /usr/local/bin/install_skills.sh
+COPY config/opencode/opencode.json /opt/opencode/opencode.json
 
 RUN chmod +x /usr/local/bin/agent-entrypoint && \
 	chmod +x /usr/local/bin/install_skills.sh

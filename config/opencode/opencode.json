@@ -1,12 +1,24 @@
 {
     "$schema": "https://opencode.ai/config.json",
     "mcp": {
-        "chrome-devtools": {
-            "type": "local",
-            "command":[
-                "chrome-devtools-mcp",
-                "--browserUrl=http://0.250.250.254:9222"
-            ]
+        "servers": {
+            "chrome-devtools": {
+                "type": "local",
+                "command": [
+                    "chrome-devtools-mcp",
+                    "--browserUrl=http://0.250.250.254:9222"
+                ]
+            },
+            "codegraph": {
+              "type": "local",
+              "command": [
+                "codegraph",
+                "serve",
+                "--mcp"
+              ],
+              "disabled": false,
+              "codemode": false
+            }
         }
     },
    "providers": {

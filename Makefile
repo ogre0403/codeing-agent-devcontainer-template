@@ -16,7 +16,7 @@ build-coding-agent:
 		--build-arg GIT_USER_EMAIL="$(GIT_USER_EMAIL)" \
 		-f agent/Dockerfile \
 		-t $(CODING_AGENT_IMAGE) \
-		agent
+		.
 
 
 build-devcontainer:
