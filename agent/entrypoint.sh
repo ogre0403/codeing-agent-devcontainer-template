@@ -23,8 +23,8 @@ fi
 rtk telemetry disable
 rtk init -g --codex
 rtk init -g --copilot
-rtk init -g --opencode
-rtk init -g
+rtk init -g --opencode --auto-patch
+rtk init -g            --auto-patch
 
 if [ "$#" -eq 0 ]; then
     set -- /usr/bin/tmux
