@@ -93,6 +93,7 @@ coding-agent() {
     -e AWS_BEARER_TOKEN_BEDROCK \
     -e AZURE_OPENAI_API_KEY \
     -e AZURE_COGNITIVE_SERVICES_RESOURCE_NAME \
+    -e NCHC_VERTEX_KEY \
     -e HOST_PROJECT_PATH="$PWD" \
     codeing-agent-devcontainer:standalone || return
 
