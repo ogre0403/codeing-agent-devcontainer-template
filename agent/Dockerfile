@@ -89,8 +89,11 @@ RUN case "${TARGETARCH}" in \
 	XDG_CONFIG_HOME=/opt npm install --global \
 		neovim@${NPM_PKG_VER_NEOVIM} \
 		tree-sitter-cli@${NPM_PKG_VER_TREE_SITTER} && \
-	git clone --depth 1 https://github.com/ogre0403/kickstart-modular.nvim.git /opt/nvim && \
-	XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall lua-language-server stylua' +qall && \
+	git clone --depth 1 https://github.com/ogre0403/kickstart-modular.nvim.git /opt/nvim
+
+COPY config/nvim/nvim-pack-lock.json /opt/nvim/nvim-pack-lock.json
+
+RUN XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall lua-language-server stylua' +qall && \
 	XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall bash-language-server shfmt' +qall && \
 	XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall yaml-language-server' +qall
 
@@ -192,13 +195,15 @@ RUN curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/ins
 COPY agent/tmux.conf /root/.tmux.conf
 
 COPY agent/entrypoint.sh /usr/local/bin/agent-entrypoint
+COPY agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
 COPY agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY config/opencode/opencode.json /opt/opencode/opencode.json
 
 RUN chmod +x /usr/local/bin/agent-entrypoint && \
+	chmod +x /usr/local/bin/nvim-entrypoint && \
 	chmod +x /usr/local/bin/install_skills.sh
 
-VOLUME ["/root/.local", "/root/.claude_setting", "/root/.codex"]
+# VOLUME ["/root/.local", "/root/.claude_setting", "/root/.codex"]
 
 ENTRYPOINT ["/usr/local/bin/agent-entrypoint"]
 CMD ["/usr/bin/tmux"]

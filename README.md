@@ -96,6 +96,24 @@ docker run --rm -it \
   codeing-agent-devcontainer:standalone
 ```
 
+## Start Neovim directly
+
+Switch the container entrypoint to open a host-mounted file or directory with Neovim:
+
+```shell
+docker run --rm -it \
+  --entrypoint /usr/local/bin/nvim-entrypoint \
+  -v "$PWD":/workspace \
+  -w /workspace \
+  -e WORKSPACE_FOLDER=/workspace \
+  -e HOST_PROJECT_PATH="$PWD" \
+  codeing-agent-devcontainer:standalone \
+  /workspace/README.md
+```
+
+A relative file argument also works from the mounted working directory. Without arguments,
+Neovim opens `WORKSPACE_FOLDER`.
+
 
 The `coding-agent()` implementation is maintained in `scripts/coding-agent.zsh`.
 
