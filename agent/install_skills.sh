@@ -2,24 +2,10 @@
 
 set -eu
 
-if command -v openspec >/dev/null 2>&1 && [ ! -f /root/.config/openspec/config.json ]; then
-    cat > /root/.config/openspec/config.json << 'EOF'
-{
-  "profile": "custom",
-  "delivery": "skills",
-  "workflows": [
-    "propose", "explore", "new", "continue",
-    "apply", "ff", "sync", "archive",
-    "bulk-archive", "verify", "onboard"
-  ]
-}
-EOF
-
-    tmpdir=$(mktemp -d)
-    openspec init --profile custom --tools opencode --force "$tmpdir"
-    cp -r "$tmpdir/.opencode/skills/." /root/.agents/skills/
-    rm -rf "$tmpdir"
-fi
+# Install openspec skill global
+tmp=$(mktemp -d)
+openspec init --scope global --tools opencode "$tmp"
+rm -rf "$tmp"
 
 # Install Zillaforge Skill
 tmp=$(mktemp -d) 
@@ -29,6 +15,10 @@ rm -rf "$tmp"
 
 # Install officecli skill
 officecli install
+
+# Install Herdr skill from the bundled skill file
+mkdir -p ~/.agents/skills/herdr
+herdr --skill > ~/.agents/skills/herdr/SKILL.md
 
 # Install ELI5 (Explain Like I Am 5)
 #
