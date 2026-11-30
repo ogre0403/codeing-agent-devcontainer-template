@@ -1,0 +1,47 @@
+onboarding = false
+
+[terminal]
+default_shell = "/bin/zsh"
+shell_mode = "login"
+
+[keys]
+prefix = "ctrl+a"
+help = "prefix+?"
+detach = "prefix+q"
+new_tab = "prefix+c"
+previous_tab = "prefix+p"
+next_tab = "prefix+n"
+rename_tab = "prefix+shift+t"
+close_tab = "prefix+shift+x"
+split_vertical = "prefix+|"
+split_horizontal = "prefix+_"
+close_pane = "prefix+x"
+zoom = "prefix+z"
+resize_mode = "prefix+r"
+focus_pane_left = "prefix+h"
+focus_pane_down = "prefix+j"
+focus_pane_up = "prefix+k"
+focus_pane_right = "prefix+l"
+swap_pane_left = "prefix+shift+h"
+swap_pane_down = "prefix+shift+j"
+swap_pane_up = "prefix+shift+k"
+swap_pane_right = "prefix+shift+l"
+copy_mode = "prefix+["
+toggle_sidebar = "prefix+b"
+cycle_pane_next = "prefix+tab"
+cycle_pane_previous = "prefix+shift+tab"
+
+[ui]
+prompt_new_tab_name = false
+
+[[keys.command]]
+key = "prefix+A"
+type = "plugin_action"
+command = "herdr-last.toggle-workspace"
+description = "Toggle to last workspace"
+
+[[keys.command]]
+key = "prefix+a"
+type = "plugin_action"
+command = "herdr-last.toggle-tab"
+description = "Toggle to last tab"

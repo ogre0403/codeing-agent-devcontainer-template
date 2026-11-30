@@ -93,9 +93,9 @@ RUN case "${TARGETARCH}" in \
 
 COPY config/nvim/nvim-pack-lock.json /opt/nvim/nvim-pack-lock.json
 
-RUN XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall lua-language-server stylua' +qall && \
-	XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall bash-language-server shfmt' +qall && \
-	XDG_CONFIG_HOME=/opt nvim --headless +'MasonInstall yaml-language-server' +qall
+RUN XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall lua-language-server stylua' +qall && \
+	XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall bash-language-server shfmt' +qall && \
+	XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall yaml-language-server' +qall
 
 # 6. Install zsh-in-docker and configure Oh My Zsh.
 RUN sh -c "$(wget -O- https://github.com/deluan/zsh-in-docker/releases/download/v1.2.1/zsh-in-docker.sh)" -- \
@@ -173,7 +173,7 @@ RUN	npm install --global yarn
 RUN npm i chrome-devtools-mcp@latest -g
 
 ENV PATH="/usr/local/go/bin:/root/.opencode/bin:/root/.local/bin:${PATH}" \
-	XDG_CONFIG_HOME="/opt" \
+	HERDR_CONFIG_PATH="/opt/herdr/config.toml" \
 	LANG="C.UTF-8" \
 	LANGUAGE="C.UTF-8" \
 	LC_CTYPE="C.UTF-8" \
@@ -182,7 +182,11 @@ ENV PATH="/usr/local/go/bin:/root/.opencode/bin:/root/.local/bin:${PATH}" \
 
 RUN for profile in /root/.profile /root/.zprofile /root/.zshrc; do \
 		printf '%s\n' 'export PATH="/usr/local/go/bin:/root/.opencode/bin:/root/.local/bin:$PATH"' >> "$profile"; \
-		printf '%s\n' "alias oc='opencode --auto'" "alias os='openstack'" >> "$profile"; \
+		printf '%s\n' "alias nvim='XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state /usr/local/bin/nvim'" >> "$profile"; \
+		printf '%s\n' "alias herdr='XDG_CONFIG_HOME=/opt /usr/local/bin/herdr'" >> "$profile"; \
+		printf '%s\n' "alias opencode='XDG_CONFIG_HOME=/opt opencode'" >> "$profile"; \
+		printf '%s\n' "alias oc='XDG_CONFIG_HOME=/opt opencode --auto'" >> "$profile"; \
+		printf '%s\n' "alias os='openstack'" >> "$profile"; \
 	done && \
 	printf '%s\n' 'if [ -f /root/.venv/bin/activate ]; then . /root/.venv/bin/activate; fi' >> /root/.zprofile
 
@@ -192,18 +196,28 @@ RUN curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/in
 RUN curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh \
 	| CODEGRAPH_BIN_DIR=/usr/local/bin sh
 
+RUN curl -fsSL https://herdr.dev/install.sh \
+	| HERDR_INSTALL_DIR=/usr/local/bin sh
+
 COPY agent/tmux.conf /root/.tmux.conf
 
 COPY agent/entrypoint.sh /usr/local/bin/agent-entrypoint
+COPY agent/herdr-entrypoint.sh /usr/local/bin/herdr-entrypoint
 COPY agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
 COPY agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY config/opencode/opencode.json /opt/opencode/opencode.json
 
+RUN mkdir -p /opt/herdr
+RUN XDG_CONFIG_HOME=/opt herdr plugin install lmilojevicc/herdr-last -y
+RUN XDG_CONFIG_HOME=/opt herdr plugin install imtim/herdr-pane-id    -y
+COPY agent/herdr.toml /opt/herdr/config.toml
+
 RUN chmod +x /usr/local/bin/agent-entrypoint && \
+	chmod +x /usr/local/bin/herdr-entrypoint && \
 	chmod +x /usr/local/bin/nvim-entrypoint && \
 	chmod +x /usr/local/bin/install_skills.sh
 
 # VOLUME ["/root/.local", "/root/.claude_setting", "/root/.codex"]
 
-ENTRYPOINT ["/usr/local/bin/agent-entrypoint"]
-CMD ["/usr/bin/tmux"]
+ENTRYPOINT ["/usr/local/bin/herdr-entrypoint"]
+CMD ["herdr"]
