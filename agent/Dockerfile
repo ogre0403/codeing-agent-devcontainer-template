@@ -93,6 +93,11 @@ RUN case "${TARGETARCH}" in \
 
 COPY config/nvim/nvim-pack-lock.json /opt/nvim/nvim-pack-lock.json
 
+# Configure Herdr's Neovim clipboard without changing standalone tmux behavior.
+COPY agent/nvim-clipboard.lua /opt/nvim/lua/nvim-clipboard.lua
+RUN grep -qx "require 'options'" /opt/nvim/init.lua && \
+	sed -i '/require '\''options'\''/i require '\''nvim-clipboard'\''' /opt/nvim/init.lua
+
 RUN XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall lua-language-server stylua' +qall && \
 	XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall bash-language-server shfmt' +qall && \
 	XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall yaml-language-server' +qall
