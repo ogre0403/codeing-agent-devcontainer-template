@@ -6,7 +6,8 @@ coding-agent() {
   fi
   container_name="${container_name}-$(date '+%Y-%m%d-%H%M%S')"
   local networks=()
-  local workspace_volumes=()
+  local readwrite_volumes=()
+  local readonly_volumes=()
   local docker_run_args=(docker run --rm -dit)
   local host_network=false
 
@@ -32,27 +33,37 @@ coding-agent() {
         host_network=true
         shift
         ;;
-      --workspace-volume)
+      --rw-volume|--ro-volume)
         if (( $# < 2 )) || [[ -z "$2" ]]; then
-          print -u2 "coding-agent: --workspace-volume requires a directory path"
+          print -u2 "coding-agent: $1 requires a directory path"
           return 2
         fi
 
         local host_path="${2:A}"
         local workspace_name="${host_path:t}"
         if [[ -z "$workspace_name" ]]; then
-          print -u2 "coding-agent: --workspace-volume path must name a directory"
+          print -u2 "coding-agent: $1 path must name a directory"
           return 2
         fi
 
         local existing_volume
-        for existing_volume in "${workspace_volumes[@]}"; do
+        for existing_volume in "${readwrite_volumes[@]}"; do
           if [[ "${existing_volume##*|}" == "$workspace_name" ]]; then
             print -u2 "coding-agent: duplicate workspace directory name: $workspace_name"
             return 2
           fi
         done
-        workspace_volumes+=("$host_path|$workspace_name")
+        for existing_volume in "${readonly_volumes[@]}"; do
+          if [[ "${existing_volume##*|}" == "$workspace_name" ]]; then
+            print -u2 "coding-agent: duplicate workspace directory name: $workspace_name"
+            return 2
+          fi
+        done
+        if [[ "$1" == "--rw-volume" ]]; then
+          readwrite_volumes+=("$host_path|$workspace_name")
+        else
+          readonly_volumes+=("$host_path|$workspace_name")
+        fi
         shift 2
         ;;
       *)
@@ -70,10 +81,15 @@ coding-agent() {
 
   local workspace_mounts=()
   local workspace_volume
-  for workspace_volume in "${workspace_volumes[@]}"; do
+  for workspace_volume in "${readwrite_volumes[@]}"; do
     local host_path="${workspace_volume%%|*}"
     local workspace_name="${workspace_volume##*|}"
-    workspace_mounts+=(--mount "type=bind,source=$host_path,target=/workspaces/$workspace_name,readonly")
+    workspace_mounts+=(--mount "type=bind,source=$host_path,target=/workspaces/$workspace_name")
+  done
+  for workspace_volume in "${readonly_volumes[@]}"; do
+    local host_path="${workspace_volume%%|*}"
+    local workspace_name="${workspace_volume##*|}"
+    workspace_mounts+=(--mount "type=bind,source=$host_path,target=/workspaces/$workspace_name,readonly=true")
   done
 
   "${docker_run_args[@]}" \
