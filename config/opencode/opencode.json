@@ -1,5 +1,22 @@
 {
     "$schema": "https://opencode.ai/config.json",
+    "plugins": [
+    {
+      "package": "opencode-github-copilot-usage",
+        "options": {
+          // Poll interval in seconds (minimum 5, default 15)
+          "interval": 15,
+          // Footer format: "full" (default) shows "Copilot 2,000/15,000 cr · 13.3%",
+          // "percent" shows "Copilot 13.3%". /copilot-usage always shows full details.
+          "display": "full",
+          // Forecast when the quota runs out, based on your average daily usage since the
+          // billing cycle started, e.g. "· ~12d left" or "· lasts until reset". Moves to a
+          // second footer line when the window is too narrow.
+          // Also adds a Forecast line to /copilot-usage. Default false.
+          "forecast": false,
+        },
+      },
+    ],
     "mcp": {
         "servers": {
             "chrome-devtools": {

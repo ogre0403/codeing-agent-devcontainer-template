@@ -204,6 +204,8 @@ RUN curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/ins
 RUN curl -fsSL https://herdr.dev/install.sh \
 	| HERDR_INSTALL_DIR=/usr/local/bin sh
 
+RUN XDG_CONFIG_HOME=/opt opencode plugin add opencode-github-copilot-usage
+
 COPY agent/tmux.conf /root/.tmux.conf
 
 COPY agent/entrypoint.sh /usr/local/bin/agent-entrypoint
