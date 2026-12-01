@@ -166,8 +166,9 @@ RUN case "${TARGETARCH}" in \
 		| tar -C /usr/local -xz
 
 RUN npm install --global \
-		@anthropic-ai/claude-code \
-		@fission-ai/openspec@latest
+		@anthropic-ai/claude-code
+
+RUN curl -fsSL https://openspec.dev/cli/install.sh  | OPENSPEC_INSTALL_DIR=/usr/local/bin sh
 
 RUN mkdir -p /opt/codex && \
     curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_HOME=/opt/codex CODEX_INSTALL_DIR=/usr/local/bin sh
