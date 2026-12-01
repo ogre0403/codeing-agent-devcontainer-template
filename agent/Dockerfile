@@ -167,9 +167,12 @@ RUN case "${TARGETARCH}" in \
 
 RUN npm install --global \
 		@anthropic-ai/claude-code \
-		@fission-ai/openspec@latest \
-		@openai/codex && \
-	curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
+		@fission-ai/openspec@latest
+
+RUN mkdir -p /opt/codex && \
+    curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_HOME=/opt/codex CODEX_INSTALL_DIR=/usr/local/bin sh
+
+RUN	curl -fsSL https://opencode.ai/v2/install       | bash -s -- --no-modify-path
 
 RUN npm install -g @officecli/officecli
 
