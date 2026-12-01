@@ -9,8 +9,8 @@ prefix = "ctrl+a"
 help = "prefix+?"
 detach = "prefix+q"
 new_tab = "prefix+c"
-previous_tab = "prefix+p"
-next_tab = "prefix+n"
+previous_tab = "prefix+left"
+next_tab = "prefix+right"
 rename_tab = "prefix+shift+t"
 close_tab = "prefix+shift+x"
 split_vertical = "prefix+|"
@@ -33,6 +33,9 @@ cycle_pane_previous = "prefix+shift+tab"
 
 [ui]
 prompt_new_tab_name = false
+tab_bar_right = [
+  { type = "datetime", format = "%Y/%m/%d %H:%M" },
+]
 
 [[keys.command]]
 key = "prefix+A"
