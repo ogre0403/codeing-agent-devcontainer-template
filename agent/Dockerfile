@@ -4,6 +4,7 @@ ARG INSTALL_PYTHON=false
 ARG GO_VERSION=1.24.5
 ARG GIT_USER_NAME
 ARG GIT_USER_EMAIL
+ARG GIT_VERSION=2.56.1
 ARG TARGETARCH
 ARG LAZYGIT_VERSION=0.55.1
 ARG NVIM_VERSION=0.12.3
@@ -24,7 +25,6 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 	curl \
 	fonts-noto-cjk \
 	gcc \
-	git \
 	less \
 	libicu-dev \
 	make \
@@ -36,6 +36,26 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 	wget \
 	zsh && \
 	apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Install the newest Git from the official source release.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+	build-essential \
+	cargo \
+	pkg-config \
+	libcurl4-openssl-dev \
+	libexpat1-dev \
+	libssl-dev \
+	gettext \
+	zlib1g-dev && \
+	curl -fL "https://github.com/git/git/archive/refs/tags/v${GIT_VERSION}.tar.gz" -o /tmp/git.tar.gz && \
+	mkdir -p /tmp/git && \
+	tar -C /tmp/git --strip-components=1 -xzf /tmp/git.tar.gz && \
+	make -C /tmp/git prefix=/usr/local all && \
+	make -C /tmp/git prefix=/usr/local install && \
+	rm -rf /tmp/git /tmp/git.tar.gz && \
+	apt-get purge -y build-essential cargo pkg-config libcurl4-openssl-dev libexpat1-dev libssl-dev gettext zlib1g-dev && \
+	apt-get autoremove -y && apt-get clean && rm -rf /var/lib/apt/lists/* && \
+	git --version
 
 # 3. Install Docker Engine and plugins from Docker's official repository.
 RUN install -m 0755 -d /etc/apt/keyrings && \
@@ -128,9 +148,11 @@ ENV DISPLAY="host.docker.internal:0"
 RUN ln -sf /usr/share/zoneinfo/${TZ} /etc/localtime && \
 	echo ${TZ} > /etc/timezone
 
-RUN test -n "${GIT_USER_NAME}" && test -n "${GIT_USER_EMAIL}" && \
-	git config --global user.name "${GIT_USER_NAME}" && \
-	git config --global user.email "${GIT_USER_EMAIL}" && \
+RUN git config --global worktree.useRelativePaths true && \
+	(test -z "${GIT_USER_NAME}" || test -z "${GIT_USER_EMAIL}" || ( \
+		git config --global user.name "${GIT_USER_NAME}" && \
+		git config --global user.email "${GIT_USER_EMAIL}" \
+	)) && \
 	git config --global alias.st status && \
 	git config --global alias.br branch
 
