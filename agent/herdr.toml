@@ -8,6 +8,8 @@ shell_mode = "login"
 prefix = "ctrl+a"
 help = "prefix+?"
 detach = "prefix+q"
+# prefix+o is used by the OpenSpec dashboard binding below.
+open_notification_target = "prefix+shift+o"
 new_tab = "prefix+c"
 previous_tab = "prefix+left"
 next_tab = "prefix+right"
@@ -48,3 +50,9 @@ key = "prefix+a"
 type = "plugin_action"
 command = "herdr-last.toggle-tab"
 description = "Toggle to last tab"
+
+[[keys.command]]
+key = "prefix+o"
+type = "shell"
+command = "herdr plugin pane open --plugin herdr-openspec --entrypoint dashboard"
+description = "Open OpenSpec dashboard"

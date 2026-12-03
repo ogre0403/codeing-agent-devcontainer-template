@@ -35,6 +35,35 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 	apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
+# Build stage: herdr-openspec
+#
+# herdr-openspec has no prebuilt release yet, and `herdr plugin install` runs
+# the plugin's build command (`cargo build --release`). Install it in a Rust
+# stage so the toolchain and cargo intermediate artifacts stay out of the
+# runtime image. The resulting /opt/herdr tree (registry entry + managed
+# checkout with the release binary) is copied into the runtime stage below.
+# ---------------------------------------------------------------------------
+FROM rust:1.88-trixie AS herdr-openspec-builder
+
+ARG HERDR_OPENSPEC_REF=main
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+	ca-certificates \
+	curl \
+	git && \
+	apt-get clean && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://herdr.dev/install.sh \
+	| HERDR_INSTALL_DIR=/usr/local/bin sh
+
+RUN XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_OPENSPEC_REF}" optioni/herdr-openspec -y && \
+	checkout="$(find /opt/herdr/plugins/github-installations -path '*/checkout/herdr-plugin.toml' -print -quit)" && \
+	checkout="${checkout%/herdr-plugin.toml}" && \
+	strip "${checkout}/target/release/herdr-openspec" && \
+	find "${checkout}/target" -mindepth 1 -maxdepth 1 ! -name release -exec rm -rf {} + && \
+	find "${checkout}/target/release" -mindepth 1 -maxdepth 1 ! -name herdr-openspec -exec rm -rf {} +
+
+# ---------------------------------------------------------------------------
 # Runtime image
 # ---------------------------------------------------------------------------
 FROM node:26-trixie
@@ -266,7 +295,9 @@ COPY agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
 COPY agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY config/opencode/opencode.json /opt/opencode/opencode.json
 
-RUN mkdir -p /opt/herdr
+# Install herdr-openspec compiled in the builder stage, including its Herdr
+# registry entry and managed checkout under /opt/herdr.
+COPY --from=herdr-openspec-builder /opt/herdr /opt/herdr
 RUN XDG_CONFIG_HOME=/opt herdr plugin install lmilojevicc/herdr-last -y
 RUN XDG_CONFIG_HOME=/opt herdr plugin install imtim/herdr-pane-id    -y
 COPY agent/herdr.toml /opt/herdr/config.toml
