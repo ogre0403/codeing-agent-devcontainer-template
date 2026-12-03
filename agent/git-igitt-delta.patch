@@ -1,0 +1,225 @@
+diff --git a/src/app.rs b/src/app.rs
+index 95b576d..db17ea2 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -2,10 +2,11 @@ use crate::settings::AppSettings;
+ use crate::util::syntax_highlight::highlight;
+ use crate::widgets::branches_view::{BranchItem, BranchItemType};
+ use crate::widgets::commit_view::{CommitViewInfo, CommitViewState, DiffItem};
+-use crate::widgets::diff_view::{DiffViewInfo, DiffViewState};
++use crate::widgets::diff_view::{DeltaDiffCache, DiffViewInfo, DiffViewState};
+ use crate::widgets::graph_view::GraphViewState;
+ use crate::widgets::list::StatefulList;
+ use crate::widgets::models_view::ModelListState;
++use ansi_to_tui::IntoText as _;
+ use git2::{
+     Commit, DiffDelta, DiffFormat, DiffHunk, DiffLine,
+     DiffOptions as GDiffOptions, Oid,
+@@ -914,6 +915,7 @@ impl App {
+         if let Some(content) = &mut self.diff_state.content {
+             content.diffs.clear();
+             content.highlighted = None;
++            content.delta = None;
+         }
+     }
+ 
+@@ -1021,6 +1023,99 @@ impl App {
+     pub fn clear_error(&mut self) {
+         self.error_message = None;
+     }
++
++    pub fn ensure_delta_diff(&mut self, width: u16) {
++        let context_lines = self.diff_options.context_lines;
++        let patch = {
++            let content = match &self.diff_state.content {
++                Some(c) if !c.diffs.is_empty() => c,
++                _ => return,
++            };
++
++            if let Some(cache) = &content.delta {
++                if cache.width == width
++                    && cache.context_lines == context_lines
++                {
++                    return;
++                }
++            }
++
++            let mut buf = String::new();
++            for (line, _, _) in &content.diffs {
++                buf.push_str(line);
++                if !line.ends_with('\n') {
++                    buf.push('\n');
++                }
++            }
++            buf
++        };
++
++        let text = match render_with_delta(patch, width) {
++            Ok(text) => Some(text),
++            Err(err) => {
++                self.set_error(err);
++                None
++            }
++        };
++
++        if let Some(content) = &mut self.diff_state.content {
++            content.delta = Some(DeltaDiffCache {
++                width,
++                context_lines,
++                text,
++            });
++        }
++    }
++}
++
++fn render_with_delta(
++    patch: String,
++    width: u16,
++) -> Result<ratatui::text::Text<'static>, String> {
++    use std::process::{Command, Stdio};
++
++    let mut cmd = Command::new("delta");
++    cmd.arg("--paging=never")
++        .arg("--detect-dark-light=never")
++        .arg("--hyperlinks=false")
++        .arg("--true-color=always")
++        .arg("--width")
++        .arg(width.to_string())
++        .stdin(Stdio::piped())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped());
++
++    let mut child = cmd.spawn().map_err(|err| {
++        format!("Failed to run delta: {err} (is delta installed and on PATH?)")
++    })?;
++
++    if let Some(mut stdin) = child.stdin.take() {
++        std::thread::spawn(move || {
++            use std::io::Write as _;
++            let _ = stdin.write_all(patch.as_bytes());
++        });
++    }
++
++    let output = child
++        .wait_with_output()
++        .map_err(|err| format!("Failed to wait for delta: {err}"))?;
++
++    if !output.status.success() {
++        let stderr = String::from_utf8_lossy(&output.stderr);
++        let detail = stderr.trim();
++        return Err(if detail.is_empty() {
++            format!("delta exited with status {}", output.status)
++        } else {
++            format!("delta exited with status {}: {}", output.status, detail)
++        });
++    }
++
++    let rendered = String::from_utf8_lossy(&output.stdout).replace('\r', "");
++    let trimmed = rendered.trim_start_matches('\n');
++    trimmed
++        .as_bytes()
++        .into_text()
++        .map_err(|err| format!("Failed to parse delta output: {err}"))
+ }
+ 
+ fn get_diff_files(
+diff --git a/src/ui.rs b/src/ui.rs
+index b13c72d..e2a8e62 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -349,13 +349,36 @@ fn draw_files(f: &mut Frame, target: Rect, app: &mut App) {
+ }
+ 
+ fn draw_diff(f: &mut Frame, target: Rect, app: &mut App) {
++    let use_delta = app.is_fullscreen
++        && app.diff_options.diff_mode == DiffMode::Diff
++        && app.color;
++    let inner_width = target.width.saturating_sub(2);
++    if use_delta && inner_width > 0 {
++        app.ensure_delta_diff(inner_width);
++    }
++
+     if let Some(state) = &app.diff_state.content {
++        let delta_text = if use_delta {
++            state.delta.as_ref().and_then(|d| d.text.as_ref())
++        } else {
++            None
++        };
+         let title = match app.diff_options.diff_mode {
+-            DiffMode::Diff => format!(
+-                "Diff ({}..{})",
+-                &state.compare_oid.to_string()[..7],
+-                &state.oid.to_string()[..7]
+-            ),
++            DiffMode::Diff => {
++                if delta_text.is_some() {
++                    format!(
++                        "Diff ({}..{}) [delta]",
++                        &state.compare_oid.to_string()[..7],
++                        &state.oid.to_string()[..7]
++                    )
++                } else {
++                    format!(
++                        "Diff ({}..{})",
++                        &state.compare_oid.to_string()[..7],
++                        &state.oid.to_string()[..7]
++                    )
++                }
++            }
+             DiffMode::Old => {
+                 format!("Diff (old: {})", &state.compare_oid.to_string()[..7],)
+             }
+@@ -378,7 +401,9 @@ fn draw_diff(f: &mut Frame, target: Rect, app: &mut App) {
+         ];
+ 
+         let mut text = Text::from("");
+-        if app.diff_options.diff_mode == DiffMode::Diff {
++        if let Some(delta_text) = delta_text {
++            text = delta_text.clone();
++        } else if app.diff_options.diff_mode == DiffMode::Diff {
+             let (space_old_ln, space_new_ln, empty_old_ln, empty_new_ln) =
+                 if app.diff_options.line_numbers {
+                     let mut max_old_ln = None;
+@@ -577,7 +602,7 @@ fn draw_help(f: &mut Frame, target: Rect, scroll: u16) {
+          Layout/panels\n  \
+          \n  \
+            Left/Right         Change panel\n  \
+-           Tab                Panel to fullscreen\n  \
++           Tab                Panel to fullscreen (Diff panel: render with delta)\n  \
+            Esc                Return to default view\n  \
+            L                  Toggle horizontal/vertical layout\n  \
+            B                  Toggle show branch list\n  \
+diff --git a/src/widgets/diff_view.rs b/src/widgets/diff_view.rs
+index a36062c..7418ab7 100644
+--- a/src/widgets/diff_view.rs
++++ b/src/widgets/diff_view.rs
+@@ -1,6 +1,13 @@
+ use git2::Oid;
++use ratatui::text::Text;
+ use syntect::highlighting::Style;
+ 
++pub struct DeltaDiffCache {
++    pub width: u16,
++    pub context_lines: u32,
++    pub text: Option<Text<'static>>,
++}
++
+ #[derive(Default)]
+ pub struct DiffViewState {
+     pub content: Option<DiffViewInfo>,
+@@ -12,6 +19,7 @@ pub struct DiffViewInfo {
+     pub oid: Oid,
+     pub compare_oid: Oid,
+     pub scroll: (u16, u16),
++    pub delta: Option<DeltaDiffCache>,
+ }
+ impl DiffViewInfo {
+     pub fn new(
+@@ -26,6 +34,7 @@ impl DiffViewInfo {
+             oid,
+             compare_oid,
+             scroll: (0, 0),
++            delta: None,
+         }
+     }
+ }

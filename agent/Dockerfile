@@ -42,6 +42,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 # linked statically via git2's `vendored-libgit2` feature, so the runtime
 # image does not need a matching libgit2 package. Only the release binaries
 # are copied into the runtime stage below.
+#
+# git-igitt is patched with agent/git-igitt-delta.patch, which renders the
+# fullscreen Diff panel (toggled with `Tab`) using delta inside the TUI.
 # ---------------------------------------------------------------------------
 FROM rust:1.88-trixie AS git-tools-builder
 
@@ -52,6 +55,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 	build-essential \
 	ca-certificates \
 	curl \
+	patch \
 	pkg-config \
 	zlib1g-dev && \
 	apt-get clean && rm -rf /var/lib/apt/lists/*
@@ -65,14 +69,18 @@ RUN curl -fL "https://github.com/git-bahn/git-graph/archive/refs/tags/v${GIT_GRA
 	install -Dm755 /tmp/git-graph/target/release/git-graph /git-tools-install/usr/local/bin/git-graph && \
 	rm -rf /tmp/git-graph /tmp/git-graph.tar.gz
 
+# Patch git-igitt so the fullscreen Diff panel renders through delta inside the TUI.
+COPY agent/git-igitt-delta.patch /tmp/git-igitt-delta.patch
+
 RUN curl -fL "https://github.com/git-bahn/git-igitt/archive/refs/tags/v${GIT_IGITT_VERSION}.tar.gz" -o /tmp/git-igitt.tar.gz && \
 	mkdir -p /tmp/git-igitt && \
 	tar -C /tmp/git-igitt --strip-components=1 -xzf /tmp/git-igitt.tar.gz && \
+	patch -p1 -d /tmp/git-igitt < /tmp/git-igitt-delta.patch && \
 	cargo build --release --locked \
 		--manifest-path /tmp/git-igitt/Cargo.toml \
 		--features git2/vendored-libgit2 && \
 	install -Dm755 /tmp/git-igitt/target/release/git-igitt /git-tools-install/usr/local/bin/git-igitt && \
-	rm -rf /tmp/git-igitt /tmp/git-igitt.tar.gz
+	rm -rf /tmp/git-igitt /tmp/git-igitt.tar.gz /tmp/git-igitt-delta.patch
 
 # ---------------------------------------------------------------------------
 # Build stage: herdr-openspec
