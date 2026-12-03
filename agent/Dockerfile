@@ -35,6 +35,46 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 	apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
+# Build stage: git-igitt and git-graph
+#
+# Both tools are Rust projects, so build them in a single Rust stage to share
+# the toolchain and the cargo registry. libgit2 is compiled from source and
+# linked statically via git2's `vendored-libgit2` feature, so the runtime
+# image does not need a matching libgit2 package. Only the release binaries
+# are copied into the runtime stage below.
+# ---------------------------------------------------------------------------
+FROM rust:1.88-trixie AS git-tools-builder
+
+ARG GIT_IGITT_VERSION=0.2.1
+ARG GIT_GRAPH_VERSION=0.9.1
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+	build-essential \
+	ca-certificates \
+	curl \
+	pkg-config \
+	zlib1g-dev && \
+	apt-get clean && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fL "https://github.com/git-bahn/git-graph/archive/refs/tags/v${GIT_GRAPH_VERSION}.tar.gz" -o /tmp/git-graph.tar.gz && \
+	mkdir -p /tmp/git-graph && \
+	tar -C /tmp/git-graph --strip-components=1 -xzf /tmp/git-graph.tar.gz && \
+	cargo build --release --locked \
+		--manifest-path /tmp/git-graph/Cargo.toml \
+		--features git2/vendored-libgit2 && \
+	install -Dm755 /tmp/git-graph/target/release/git-graph /git-tools-install/usr/local/bin/git-graph && \
+	rm -rf /tmp/git-graph /tmp/git-graph.tar.gz
+
+RUN curl -fL "https://github.com/git-bahn/git-igitt/archive/refs/tags/v${GIT_IGITT_VERSION}.tar.gz" -o /tmp/git-igitt.tar.gz && \
+	mkdir -p /tmp/git-igitt && \
+	tar -C /tmp/git-igitt --strip-components=1 -xzf /tmp/git-igitt.tar.gz && \
+	cargo build --release --locked \
+		--manifest-path /tmp/git-igitt/Cargo.toml \
+		--features git2/vendored-libgit2 && \
+	install -Dm755 /tmp/git-igitt/target/release/git-igitt /git-tools-install/usr/local/bin/git-igitt && \
+	rm -rf /tmp/git-igitt /tmp/git-igitt.tar.gz
+
+# ---------------------------------------------------------------------------
 # Build stage: herdr-openspec
 #
 # herdr-openspec has no prebuilt release yet, and `herdr plugin install` runs
@@ -116,6 +156,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 # Install the Git compiled in the git-builder stage.
 COPY --from=git-builder /git-install/usr/local/ /usr/local/
 RUN git --version
+
+# Install git-graph and git-igitt compiled in the git-tools-builder stage.
+COPY --from=git-tools-builder /git-tools-install/usr/local/bin/ /usr/local/bin/
+RUN git-graph --help >/dev/null && git-igitt --help >/dev/null
 
 # 3. Install Docker Engine and plugins from Docker's official repository.
 RUN install -m 0755 -d /etc/apt/keyrings && \
