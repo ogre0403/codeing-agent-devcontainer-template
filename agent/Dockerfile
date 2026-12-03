@@ -75,6 +75,7 @@ ARG GIT_USER_EMAIL
 ARG TARGETARCH
 ARG LAZYGIT_VERSION=0.55.1
 ARG GLOW_VERSION=3.1.0
+ARG BAT_VERSION=0.27.0
 ARG NVIM_VERSION=0.12.3
 ARG FZF_VERSION=0.73.1
 ARG FD_VERSION=10.4.2
@@ -148,6 +149,19 @@ RUN case "${TARGETARCH}" in \
 	curl -fsSL "https://github.com/charmbracelet/glow/releases/download/v${GLOW_VERSION}/glow_${GLOW_VERSION}_Linux_${glow_arch}.tar.gz" \
 		| tar -xz -C /usr/local/bin --strip-components=1 "glow_${GLOW_VERSION}_Linux_${glow_arch}/glow" && \
 	glow --version
+
+# 4c. Install bat, a cat clone with syntax highlighting, from its GitHub
+#     release. Official prebuilt Linux binaries exist for both supported
+#     architectures, so bat is downloaded instead of compiled (no build stage
+#     needed).
+RUN case "${TARGETARCH}" in \
+		amd64) bat_arch=x86_64-unknown-linux-gnu ;; \
+		arm64) bat_arch=aarch64-unknown-linux-gnu ;; \
+		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+	esac && \
+	curl -fsSL "https://github.com/sharkdp/bat/releases/download/v${BAT_VERSION}/bat-v${BAT_VERSION}-${bat_arch}.tar.gz" \
+		| tar -xz -C /usr/local/bin --strip-components=1 "bat-v${BAT_VERSION}-${bat_arch}/bat" && \
+	bat --version
 
 # 5. Install Neovim, fzf, fd, plugins, tools, and Lua configuration.
 RUN case "${TARGETARCH}" in \
