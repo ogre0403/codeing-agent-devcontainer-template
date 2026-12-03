@@ -288,7 +288,7 @@ RUN curl -fsSL https://herdr.dev/install.sh \
 
 RUN XDG_CONFIG_HOME=/opt opencode plugin add opencode-github-copilot-usage
 
-COPY agent/tmux.conf /root/.tmux.conf
+COPY config/tmux/tmux.conf /root/.tmux.conf
 
 COPY agent/entrypoint.sh /usr/local/bin/agent-entrypoint
 COPY agent/herdr-entrypoint.sh /usr/local/bin/herdr-entrypoint
@@ -299,9 +299,12 @@ COPY config/opencode/opencode.json /opt/opencode/opencode.json
 # Install herdr-openspec compiled in the builder stage, including its Herdr
 # registry entry and managed checkout under /opt/herdr.
 COPY --from=herdr-openspec-builder /opt/herdr /opt/herdr
-RUN XDG_CONFIG_HOME=/opt herdr plugin install lmilojevicc/herdr-last -y
-RUN XDG_CONFIG_HOME=/opt herdr plugin install imtim/herdr-pane-id    -y
-COPY agent/herdr.toml /opt/herdr/config.toml
+RUN XDG_CONFIG_HOME=/opt herdr plugin install -y lmilojevicc/herdr-last
+RUN XDG_CONFIG_HOME=/opt herdr plugin install -y imtim/herdr-pane-id
+RUN XDG_CONFIG_HOME=/opt herdr plugin install -y smarzban/herdr-file-viewer
+
+COPY config/herdr/herdr.toml       /opt/herdr/config.toml
+COPY config/herdr/file-viewer.toml /opt/herdr/plugins/config/herdr-file-viewer/config.toml
 
 RUN chmod +x /usr/local/bin/agent-entrypoint && \
 	chmod +x /usr/local/bin/herdr-entrypoint && \

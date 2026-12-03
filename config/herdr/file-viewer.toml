@@ -1,0 +1,6 @@
+# herdr-file-viewer config
+# 預設 diff baseline：
+#   "head" = 只看工作區未 commit 的變更（等同按 b 切到 HEAD）
+#   "base" = 相對 base branch 的 merge-base（feature branch 上含已 commit 的變更）
+# 省略此鍵 = context-smart 預設（feature branch 用 base，default branch 用 head）
+baseline = "head"
