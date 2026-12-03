@@ -15,7 +15,8 @@ ln -sfn /root/.agents/skills /root/.claude/skills
 
 if [ -d "$WORKSPACE_FOLDER" ]; then
     git config --global color.ui auto
-    git config --global core.pager 'less -FRX'
+    git config --global core.pager delta
+    git config --global delta.side-by-side true
     git config --global alias.st status
     git config --global alias.br branch
 fi

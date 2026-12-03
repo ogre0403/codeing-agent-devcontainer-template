@@ -76,6 +76,7 @@ ARG TARGETARCH
 ARG LAZYGIT_VERSION=0.55.1
 ARG GLOW_VERSION=3.1.0
 ARG BAT_VERSION=0.27.0
+ARG DELTA_VERSION=0.23.0
 ARG NVIM_VERSION=0.12.3
 ARG FZF_VERSION=0.73.1
 ARG FD_VERSION=10.4.2
@@ -163,6 +164,19 @@ RUN case "${TARGETARCH}" in \
 		| tar -xz -C /usr/local/bin --strip-components=1 "bat-v${BAT_VERSION}-${bat_arch}/bat" && \
 	bat --version
 
+# 4d. Install delta, a syntax-highlighting pager for Git diffs, from its
+#     GitHub release. Official prebuilt Linux binaries exist for both
+#     supported architectures, so delta is downloaded instead of compiled
+#     (no build stage needed).
+RUN case "${TARGETARCH}" in \
+		amd64) delta_arch=x86_64-unknown-linux-gnu ;; \
+		arm64) delta_arch=aarch64-unknown-linux-gnu ;; \
+		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+	esac && \
+	curl -fsSL "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/delta-${DELTA_VERSION}-${delta_arch}.tar.gz" \
+		| tar -xz -C /usr/local/bin --strip-components=1 "delta-${DELTA_VERSION}-${delta_arch}/delta" && \
+	delta --version
+
 # 5. Install Neovim, fzf, fd, plugins, tools, and Lua configuration.
 RUN case "${TARGETARCH}" in \
 		arm64) \
@@ -216,7 +230,7 @@ RUN sh -c "$(wget -O- https://github.com/deluan/zsh-in-docker/releases/download/
 	-p https://github.com/zsh-users/zsh-autosuggestions \
 	-a 'export TERM=xterm-256color' \
 	-a 'export PAGER="less -FRX"' \
-	-a 'export GIT_PAGER="less -FRX"' \
+	-a 'export GIT_PAGER="delta"' \
 	-a 'export LESS="FRX"' \
 	-a 'ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=2"' \
 	-a 'AGNOSTER_CONTEXT_BG=52' \
@@ -233,6 +247,8 @@ RUN ln -sf /usr/share/zoneinfo/${TZ} /etc/localtime && \
 	echo ${TZ} > /etc/timezone
 
 RUN git config --global worktree.useRelativePaths true && \
+	git config --global core.pager delta && \
+	git config --global delta.side-by-side true && \
 	(test -z "${GIT_USER_NAME}" || test -z "${GIT_USER_EMAIL}" || ( \
 		git config --global user.name "${GIT_USER_NAME}" && \
 		git config --global user.email "${GIT_USER_EMAIL}" \
