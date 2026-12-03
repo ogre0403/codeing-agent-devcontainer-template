@@ -39,32 +39,51 @@ tab_bar_right = [
   { type = "datetime", format = "%Y/%m/%d %H:%M" },
 ]
 
+# Plugin hotkeys. Each entry binds a command or a plugin action to a key.
+
+# Toggle to the last visited workspace (herdr-last plugin).
 [[keys.command]]
 key = "prefix+A"
 type = "plugin_action"
 command = "herdr-last.toggle-workspace"
 description = "Toggle to last workspace"
 
+# Toggle to the last visited tab (herdr-last plugin).
 [[keys.command]]
 key = "prefix+a"
 type = "plugin_action"
 command = "herdr-last.toggle-tab"
 description = "Toggle to last tab"
 
+# Open the OpenSpec dashboard in a pane (herdr-openspec plugin).
 [[keys.command]]
 key = "prefix+o"
 type = "shell"
 command = "herdr plugin pane open --plugin herdr-openspec --entrypoint dashboard"
 description = "Open OpenSpec dashboard"
 
+# Open the file viewer in a split pane (herdr-file-viewer plugin).
 [[keys.command]]
 key = "prefix+f"
 type = "plugin_action"
 command = "herdr-file-viewer.open-file-viewer"
 description = "open file viewer in split"
 
+# Open the file viewer in its own tab (herdr-file-viewer plugin).
 [[keys.command]]
 key = "prefix+shift+f"
 type = "plugin_action"
 command = "herdr-file-viewer.open-file-viewer-tab"
 description = "open file viewer in tab"
+
+# Open git-graph in a split pane.
+[[keys.command]]
+key = "prefix+g"
+type = "shell"
+command = "herdr plugin action invoke open-git-graph --plugin herdr-git-graph"
+
+# Open git-graph in its own tab.
+[[keys.command]]
+key = "prefix+shift+g"
+type = "shell"
+command = "herdr plugin action invoke open-git-graph-tab --plugin herdr-git-graph"

@@ -303,6 +303,7 @@ RUN XDG_CONFIG_HOME=/opt herdr plugin install -y lmilojevicc/herdr-last
 RUN XDG_CONFIG_HOME=/opt herdr plugin install -y imtim/herdr-pane-id
 RUN XDG_CONFIG_HOME=/opt herdr plugin install -y smarzban/herdr-file-viewer
 
+
 COPY config/herdr/herdr.toml       /opt/herdr/config.toml
 COPY config/herdr/file-viewer.toml /opt/herdr/plugins/config/herdr-file-viewer/config.toml
 
