@@ -101,6 +101,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 	perl \
 	procps \
 	ripgrep \
+	tig \
 	tmux \
 	tzdata \
 	unzip \
