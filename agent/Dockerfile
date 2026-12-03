@@ -74,6 +74,7 @@ ARG GIT_USER_NAME
 ARG GIT_USER_EMAIL
 ARG TARGETARCH
 ARG LAZYGIT_VERSION=0.55.1
+ARG GLOW_VERSION=3.1.0
 ARG NVIM_VERSION=0.12.3
 ARG FZF_VERSION=0.73.1
 ARG FD_VERSION=10.4.2
@@ -89,9 +90,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 	bash \
 	bubblewrap \
 	ca-certificates \
-	chromium \
+#	chromium \
 	curl \
-	fonts-noto-cjk \
+#	fonts-noto-cjk \
 	gcc \
 	less \
 	libcurl4t64 \
@@ -101,7 +102,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 	perl \
 	procps \
 	ripgrep \
-	tig \
+#	tig \
 	tmux \
 	tzdata \
 	unzip \
@@ -135,6 +136,18 @@ RUN case "${TARGETARCH}" in \
 	esac && \
 	curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v${LAZYGIT_VERSION}/lazygit_${LAZYGIT_VERSION}_Linux_${lazygit_arch}.tar.gz" \
 		| tar -xz -C /usr/local/bin lazygit
+
+# 4b. Install glow, a terminal Markdown renderer, from its GitHub release.
+#     Official prebuilt Linux binaries exist for both supported architectures,
+#     so glow is downloaded instead of compiled (no build stage needed).
+RUN case "${TARGETARCH}" in \
+		amd64) glow_arch=x86_64 ;; \
+		arm64) glow_arch=arm64 ;; \
+		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+	esac && \
+	curl -fsSL "https://github.com/charmbracelet/glow/releases/download/v${GLOW_VERSION}/glow_${GLOW_VERSION}_Linux_${glow_arch}.tar.gz" \
+		| tar -xz -C /usr/local/bin --strip-components=1 "glow_${GLOW_VERSION}_Linux_${glow_arch}/glow" && \
+	glow --version
 
 # 5. Install Neovim, fzf, fd, plugins, tools, and Lua configuration.
 RUN case "${TARGETARCH}" in \
