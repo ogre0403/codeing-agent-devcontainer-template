@@ -1,10 +1,48 @@
+# ---------------------------------------------------------------------------
+# Build stage: Git
+#
+# Compile Git in its own stage so the compiler and -dev packages stay out of
+# the runtime image. `make install` writes the whole installation tree into
+# /git-install, which is copied into the final stage below.
+#
+# Add other build stages here in the same way (compile + `make install` into a
+# DESTDIR), then copy only the resulting tree into the runtime stage.
+# ---------------------------------------------------------------------------
+FROM node:26-trixie AS git-builder
+
+ARG GIT_VERSION=2.56.1
+
+# Use the same Debian mirror as the runtime stage.
+RUN sed -i.bak 's|^URIs: http://deb\.debian\.org/debian$|URIs: http://free.nchc.org.tw/debian|' /etc/apt/sources.list.d/*.sources
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+	build-essential \
+	cargo \
+	ca-certificates \
+	curl \
+	gettext \
+	libcurl4-openssl-dev \
+	libexpat1-dev \
+	libssl-dev \
+	pkg-config \
+	zlib1g-dev && \
+	curl -fL "https://github.com/git/git/archive/refs/tags/v${GIT_VERSION}.tar.gz" -o /tmp/git.tar.gz && \
+	mkdir -p /tmp/git && \
+	tar -C /tmp/git --strip-components=1 -xzf /tmp/git.tar.gz && \
+	make -C /tmp/git prefix=/usr/local all && \
+	make -C /tmp/git prefix=/usr/local DESTDIR=/git-install install && \
+	rm -rf /tmp/git /tmp/git.tar.gz && \
+	apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------------------
+# Runtime image
+# ---------------------------------------------------------------------------
 FROM node:26-trixie
 
 ARG INSTALL_PYTHON=false
 ARG GO_VERSION=1.24.5
 ARG GIT_USER_NAME
 ARG GIT_USER_EMAIL
-ARG GIT_VERSION=2.56.1
 ARG TARGETARCH
 ARG LAZYGIT_VERSION=0.55.1
 ARG NVIM_VERSION=0.12.3
@@ -17,6 +55,7 @@ ARG NPM_PKG_VER_TREE_SITTER=0.26.9
 RUN sed -i.bak 's|^URIs: http://deb\.debian\.org/debian$|URIs: http://free.nchc.org.tw/debian|' /etc/apt/sources.list.d/*.sources
 
 # 2. Install packages provided by the Debian repositories.
+#    libcurl4t64/libexpat1/zlib1g are the runtime libraries Git needs.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 	bash \
 	bubblewrap \
@@ -26,36 +65,24 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 	fonts-noto-cjk \
 	gcc \
 	less \
+	libcurl4t64 \
+	libexpat1 \
 	libicu-dev \
 	make \
+	perl \
 	procps \
 	ripgrep \
 	tmux \
 	tzdata \
 	unzip \
 	wget \
+	zlib1g \
 	zsh && \
 	apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Install the newest Git from the official source release.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-	build-essential \
-	cargo \
-	pkg-config \
-	libcurl4-openssl-dev \
-	libexpat1-dev \
-	libssl-dev \
-	gettext \
-	zlib1g-dev && \
-	curl -fL "https://github.com/git/git/archive/refs/tags/v${GIT_VERSION}.tar.gz" -o /tmp/git.tar.gz && \
-	mkdir -p /tmp/git && \
-	tar -C /tmp/git --strip-components=1 -xzf /tmp/git.tar.gz && \
-	make -C /tmp/git prefix=/usr/local all && \
-	make -C /tmp/git prefix=/usr/local install && \
-	rm -rf /tmp/git /tmp/git.tar.gz && \
-	apt-get purge -y build-essential cargo pkg-config libcurl4-openssl-dev libexpat1-dev libssl-dev gettext zlib1g-dev && \
-	apt-get autoremove -y && apt-get clean && rm -rf /var/lib/apt/lists/* && \
-	git --version
+# Install the Git compiled in the git-builder stage.
+COPY --from=git-builder /git-install/usr/local/ /usr/local/
+RUN git --version
 
 # 3. Install Docker Engine and plugins from Docker's official repository.
 RUN install -m 0755 -d /etc/apt/keyrings && \
