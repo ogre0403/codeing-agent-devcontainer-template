@@ -131,6 +131,7 @@ Defaults preserve the previous feature set. Override them with `--var` or
 | `INSTALL_YARN` | `true` | Install the pinned Yarn npm package. |
 | `INSTALL_CHROME_DEVTOOLS_MCP` | `true` | Install the pinned Chrome DevTools MCP npm package. |
 | `INSTALL_TREESITTER_TOOLCHAIN` | `false` | Keep `gcc`/`make` for live parser compilation. |
+| `INSTALL_CHROMIUM` | `false` | Install `chromium` and `fonts-noto-cjk`. |
 
 ### Build checks
 

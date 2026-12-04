@@ -59,6 +59,7 @@ ARG INSTALL_HERDR
 ARG INSTALL_RTK
 ARG INSTALL_CODEGRAPH
 ARG INSTALL_TREESITTER_TOOLCHAIN
+ARG INSTALL_CHROMIUM
 
 # ---------------------------------------------------------------------------
 # Build stage: Git
@@ -113,6 +114,7 @@ ARG INSTALL_HERDR
 ARG INSTALL_RTK
 ARG INSTALL_CODEGRAPH
 ARG INSTALL_TREESITTER_TOOLCHAIN
+ARG INSTALL_CHROMIUM
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -162,7 +164,8 @@ RUN : "${GIT_VERSION:?GIT_VERSION is required; use docker buildx bake -f docker-
     "${INSTALL_HERDR:?INSTALL_HERDR is required}" \
     "${INSTALL_RTK:?INSTALL_RTK is required}" \
     "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
-    "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}"
+    "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}" \
+    "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}"
 
 RUN sed -i.bak 's|^URIs: http://deb\.debian\.org/debian$|URIs: http://free.nchc.org.tw/debian|' /etc/apt/sources.list.d/*.sources
 
@@ -394,6 +397,7 @@ ARG INSTALL_HERDR
 ARG INSTALL_RTK
 ARG INSTALL_CODEGRAPH
 ARG INSTALL_TREESITTER_TOOLCHAIN
+ARG INSTALL_CHROMIUM
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -422,7 +426,8 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${INSTALL_HERDR:?INSTALL_HERDR is required}" \
     "${INSTALL_RTK:?INSTALL_RTK is required}" \
     "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
-    "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}"
+    "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}" \
+    "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}"
 
 # Use a mirror for Debian package repositories.
 RUN sed -i.bak 's|^URIs: http://deb\.debian\.org/debian$|URIs: http://free.nchc.org.tw/debian|' /etc/apt/sources.list.d/*.sources
@@ -627,6 +632,12 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         python3 -m venv /root/.venv && \
         /root/.venv/bin/pip install "git+https://opendev.org/openstack/python-openstackclient@${OPENSTACKCLIENT_REF}" && \
         ln -sfn /root/.venv/bin/openstack /usr/local/bin/openstack; \
+    fi
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    if [ "${INSTALL_CHROMIUM}" = "true" ]; then \
+        apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium fonts-noto-cjk; \
     fi
 
 RUN if [ "${INSTALL_GO}" = "true" ]; then \

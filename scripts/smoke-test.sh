@@ -45,6 +45,7 @@ INSTALL_HERDR="$(flag_value INSTALL_HERDR)"
 INSTALL_RTK="$(flag_value INSTALL_RTK)"
 INSTALL_CODEGRAPH="$(flag_value INSTALL_CODEGRAPH)"
 INSTALL_TREESITTER_TOOLCHAIN="$(flag_value INSTALL_TREESITTER_TOOLCHAIN)"
+INSTALL_CHROMIUM="$(flag_value INSTALL_CHROMIUM)"
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "smoke-test: image not found: ${IMAGE}" >&2
@@ -65,6 +66,7 @@ docker run --rm -i \
   -e INSTALL_RTK="$INSTALL_RTK" \
   -e INSTALL_CODEGRAPH="$INSTALL_CODEGRAPH" \
   -e INSTALL_TREESITTER_TOOLCHAIN="$INSTALL_TREESITTER_TOOLCHAIN" \
+  -e INSTALL_CHROMIUM="$INSTALL_CHROMIUM" \
   "$IMAGE" -s <<'SMOKE'
 set -euo pipefail
 
@@ -162,6 +164,16 @@ require_version make --version
 
 if [ "$INSTALL_TREESITTER_TOOLCHAIN" != "true" ]; then
   command -v gcc >/dev/null 2>&1 && fail "gcc is present without INSTALL_TREESITTER_TOOLCHAIN=true"
+fi
+
+if [ "$INSTALL_CHROMIUM" = "true" ]; then
+  require_version chromium --version
+  dpkg -s fonts-noto-cjk >/dev/null 2>&1 || fail "missing package: fonts-noto-cjk"
+else
+  command -v chromium >/dev/null 2>&1 && fail "chromium is present without INSTALL_CHROMIUM=true"
+  if dpkg -s fonts-noto-cjk >/dev/null 2>&1; then
+    fail "fonts-noto-cjk is present without INSTALL_CHROMIUM=true"
+  fi
 fi
 
 for cache_dir in /root/.npm /root/.cache/pip; do
