@@ -1,0 +1,10 @@
+[model_providers.azure]
+name = "Azure OpenAI"
+base_url = "https://Jimmy-PoC-2.services.ai.azure.com/openai/v1"
+env_key = "AZURE_OPENAI_API_KEY"
+wire_api = "responses"
+
+
+[mcp_servers.codegraph]
+command = "/usr/local/bin/codegraph"
+args = ["serve", "--mcp"]
