@@ -4,3 +4,7 @@
 #   "base" = 相對 base branch 的 merge-base（feature branch 上含已 commit 的變更）
 # 省略此鍵 = context-smart 預設（feature branch 用 base，default branch 用 head）
 baseline = "head"
+
+# 顯示行號：這個環境的 bat 在輸出被 pipe 時會關閉 decorations，
+# 所以除了 --style=numbers 還要加 --decorations=always。
+syntax = "bat --color=always --decorations=always --style=numbers --paging=never --file-name={name} -"
