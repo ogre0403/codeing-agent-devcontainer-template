@@ -83,17 +83,21 @@ RUN curl -fL "https://github.com/git-bahn/git-igitt/archive/refs/tags/v${GIT_IGI
 	rm -rf /tmp/git-igitt /tmp/git-igitt.tar.gz /tmp/git-igitt-delta.patch
 
 # ---------------------------------------------------------------------------
-# Build stage: herdr-openspec
+# Build stage: herdr plugins built from source
 #
-# herdr-openspec has no prebuilt release yet, and `herdr plugin install` runs
-# the plugin's build command (`cargo build --release`). Install it in a Rust
-# stage so the toolchain and cargo intermediate artifacts stay out of the
-# runtime image. The resulting /opt/herdr tree (registry entry + managed
-# checkout with the release binary) is copied into the runtime stage below.
+# herdr-openspec and herdr-file-viewer have no prebuilt binaries for all
+# target architectures (herdr-file-viewer lacks linux/aarch64), and
+# `herdr plugin install` falls back to building from source. Build them in a
+# Rust stage so the toolchain and cargo intermediate artifacts stay out of the
+# runtime image. The resulting /opt/herdr tree (registry entries + managed
+# checkouts with release binaries) is copied into the runtime stage below.
 # ---------------------------------------------------------------------------
-FROM rust:1.88-trixie AS herdr-openspec-builder
+FROM rust:1.96-trixie AS herdr-plugins-builder
 
 ARG HERDR_OPENSPEC_REF=main
+ARG HERDR_FILE_VIEWER_REF=d17a068ee753daf5ba205bafd59c130b81b8c6c0
+
+ENV PATH="/usr/local/cargo/bin:${PATH}"
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 	ca-certificates \
@@ -105,11 +109,20 @@ RUN curl -fsSL https://herdr.dev/install.sh \
 	| HERDR_INSTALL_DIR=/usr/local/bin sh
 
 RUN XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_OPENSPEC_REF}" optioni/herdr-openspec -y && \
-	checkout="$(find /opt/herdr/plugins/github-installations -path '*/checkout/herdr-plugin.toml' -print -quit)" && \
+	checkout="$(find /opt/herdr/plugins/github-installations -path '*herdr-openspec*/checkout/herdr-plugin.toml' -print -quit)" && \
+	test -n "${checkout}" || (echo "herdr-openspec checkout not found" >&2; exit 1) && \
 	checkout="${checkout%/herdr-plugin.toml}" && \
 	strip "${checkout}/target/release/herdr-openspec" && \
 	find "${checkout}/target" -mindepth 1 -maxdepth 1 ! -name release -exec rm -rf {} + && \
 	find "${checkout}/target/release" -mindepth 1 -maxdepth 1 ! -name herdr-openspec -exec rm -rf {} +
+
+RUN XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_FILE_VIEWER_REF}" smarzban/herdr-file-viewer -y && \
+	checkout="$(find /opt/herdr/plugins/github-installations -path '*herdr-file-viewer*/checkout/herdr-plugin.toml' -print -quit)" && \
+	test -n "${checkout}" || (echo "herdr-file-viewer checkout not found" >&2; exit 1) && \
+	checkout="${checkout%/herdr-plugin.toml}" && \
+	strip "${checkout}/target/release/herdr-file-viewer" && \
+	find "${checkout}/target" -mindepth 1 -maxdepth 1 ! -name release -exec rm -rf {} + && \
+	find "${checkout}/target/release" -mindepth 1 -maxdepth 1 ! -name herdr-file-viewer -exec rm -rf {} +
 
 # ---------------------------------------------------------------------------
 # Runtime image
@@ -391,12 +404,11 @@ COPY agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
 COPY agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY config/opencode/opencode.json /opt/opencode/opencode.json
 
-# Install herdr-openspec compiled in the builder stage, including its Herdr
-# registry entry and managed checkout under /opt/herdr.
-COPY --from=herdr-openspec-builder /opt/herdr /opt/herdr
+# Install Herdr plugins compiled in the builder stage, including their
+# registry entries and managed checkouts under /opt/herdr.
+COPY --from=herdr-plugins-builder /opt/herdr /opt/herdr
 RUN XDG_CONFIG_HOME=/opt herdr plugin install -y lmilojevicc/herdr-last
 RUN XDG_CONFIG_HOME=/opt herdr plugin install -y imtim/herdr-pane-id
-RUN XDG_CONFIG_HOME=/opt herdr plugin install -y smarzban/herdr-file-viewer
 
 
 COPY config/herdr/herdr.toml       /opt/herdr/config.toml
