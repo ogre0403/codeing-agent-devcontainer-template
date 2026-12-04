@@ -1,335 +1,608 @@
+# syntax=docker/dockerfile:1
+#
+# Build with the version manifest in docker-bake.hcl:
+#   make build-coding-agent
+# or:
+#   docker buildx bake -f docker-bake.hcl coding-agent
+#
+# The version ARGs deliberately have no defaults. A plain `docker build`
+# without the bake file fails fast instead of silently using stale versions.
+
+ARG NODE_BASE
+ARG RUST_GIT_TOOLS_BASE
+ARG RUST_HERDR_BASE
+ARG GIT_VERSION
+ARG GIT_IGITT_VERSION
+ARG GIT_GRAPH_VERSION
+ARG LIBGIT2_SYS_VERSION
+ARG HERDR_VERSION
+ARG HERDR_SHA256_LINUX_X86_64
+ARG HERDR_SHA256_LINUX_AARCH64
+ARG HERDR_OPENSPEC_REF
+ARG HERDR_FILE_VIEWER_REF
+ARG HERDR_LAST_REF
+ARG HERDR_PANE_ID_REF
+ARG GO_VERSION
+ARG LAZYGIT_VERSION
+ARG GLOW_VERSION
+ARG BAT_VERSION
+ARG DELTA_VERSION
+ARG NVIM_VERSION
+ARG FZF_VERSION
+ARG FD_VERSION
+ARG NPM_PKG_VER_NEOVIM
+ARG NPM_PKG_VER_TREE_SITTER
+ARG CLAUDE_CODE_VERSION
+ARG OPENSPEC_VERSION
+ARG OFFICECLI_VERSION
+ARG YARN_VERSION
+ARG CHROME_DEVTOOLS_MCP_VERSION
+ARG OPENCODE_VERSION
+ARG OPENCODE_PLUGIN_COPILOT_USAGE_VERSION
+ARG CODEX_RELEASE
+ARG RTK_VERSION
+ARG CODEGRAPH_VERSION
+ARG KICKSTART_NVIM_REF
+ARG OPENSTACKCLIENT_REF
+ARG INSTALL_GO
+ARG INSTALL_PYTHON
+ARG INSTALL_DOCKER_DAEMON
+ARG INSTALL_NEOVIM
+ARG INSTALL_CLAUDE
+ARG INSTALL_OPENSPEC
+ARG INSTALL_OFFICECLI
+ARG INSTALL_YARN
+ARG INSTALL_CHROME_DEVTOOLS_MCP
+ARG INSTALL_OPENCODE
+ARG INSTALL_CODEX
+ARG INSTALL_HERDR
+ARG INSTALL_RTK
+ARG INSTALL_CODEGRAPH
+ARG INSTALL_TREESITTER_TOOLCHAIN
+
 # ---------------------------------------------------------------------------
 # Build stage: Git
-#
-# Compile Git in its own stage so the compiler and -dev packages stay out of
-# the runtime image. `make install` writes the whole installation tree into
-# /git-install, which is copied into the final stage below.
-#
-# Add other build stages here in the same way (compile + `make install` into a
-# DESTDIR), then copy only the resulting tree into the runtime stage.
 # ---------------------------------------------------------------------------
-FROM node:26-trixie AS git-builder
+FROM ${NODE_BASE} AS git-builder
 
-ARG GIT_VERSION=2.56.1
+ARG GIT_VERSION
+ARG GIT_IGITT_VERSION
+ARG GIT_GRAPH_VERSION
+ARG LIBGIT2_SYS_VERSION
+ARG HERDR_VERSION
+ARG HERDR_SHA256_LINUX_X86_64
+ARG HERDR_SHA256_LINUX_AARCH64
+ARG HERDR_OPENSPEC_REF
+ARG HERDR_FILE_VIEWER_REF
+ARG HERDR_LAST_REF
+ARG HERDR_PANE_ID_REF
+ARG GO_VERSION
+ARG LAZYGIT_VERSION
+ARG GLOW_VERSION
+ARG BAT_VERSION
+ARG DELTA_VERSION
+ARG NVIM_VERSION
+ARG FZF_VERSION
+ARG FD_VERSION
+ARG NPM_PKG_VER_NEOVIM
+ARG NPM_PKG_VER_TREE_SITTER
+ARG CLAUDE_CODE_VERSION
+ARG OPENSPEC_VERSION
+ARG OFFICECLI_VERSION
+ARG YARN_VERSION
+ARG CHROME_DEVTOOLS_MCP_VERSION
+ARG OPENCODE_VERSION
+ARG OPENCODE_PLUGIN_COPILOT_USAGE_VERSION
+ARG CODEX_RELEASE
+ARG RTK_VERSION
+ARG CODEGRAPH_VERSION
+ARG KICKSTART_NVIM_REF
+ARG OPENSTACKCLIENT_REF
+ARG INSTALL_GO
+ARG INSTALL_PYTHON
+ARG INSTALL_DOCKER_DAEMON
+ARG INSTALL_NEOVIM
+ARG INSTALL_CLAUDE
+ARG INSTALL_OPENSPEC
+ARG INSTALL_OFFICECLI
+ARG INSTALL_YARN
+ARG INSTALL_CHROME_DEVTOOLS_MCP
+ARG INSTALL_OPENCODE
+ARG INSTALL_CODEX
+ARG INSTALL_HERDR
+ARG INSTALL_RTK
+ARG INSTALL_CODEGRAPH
+ARG INSTALL_TREESITTER_TOOLCHAIN
 
-# Use the same Debian mirror as the runtime stage.
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+# Fail before any expensive work if a build input is missing.
+RUN : "${GIT_VERSION:?GIT_VERSION is required; use docker buildx bake -f docker-bake.hcl}" \
+    "${GIT_IGITT_VERSION:?GIT_IGITT_VERSION is required}" \
+    "${GIT_GRAPH_VERSION:?GIT_GRAPH_VERSION is required}" \
+    "${LIBGIT2_SYS_VERSION:?LIBGIT2_SYS_VERSION is required}" \
+    "${HERDR_VERSION:?HERDR_VERSION is required}" \
+    "${HERDR_OPENSPEC_REF:?HERDR_OPENSPEC_REF is required}" \
+    "${HERDR_FILE_VIEWER_REF:?HERDR_FILE_VIEWER_REF is required}" \
+    "${HERDR_LAST_REF:?HERDR_LAST_REF is required}" \
+    "${HERDR_PANE_ID_REF:?HERDR_PANE_ID_REF is required}" \
+    "${GO_VERSION:?GO_VERSION is required}" \
+    "${LAZYGIT_VERSION:?LAZYGIT_VERSION is required}" \
+    "${GLOW_VERSION:?GLOW_VERSION is required}" \
+    "${BAT_VERSION:?BAT_VERSION is required}" \
+    "${DELTA_VERSION:?DELTA_VERSION is required}" \
+    "${NVIM_VERSION:?NVIM_VERSION is required}" \
+    "${FZF_VERSION:?FZF_VERSION is required}" \
+    "${FD_VERSION:?FD_VERSION is required}" \
+    "${NPM_PKG_VER_NEOVIM:?NPM_PKG_VER_NEOVIM is required}" \
+    "${NPM_PKG_VER_TREE_SITTER:?NPM_PKG_VER_TREE_SITTER is required}" \
+    "${CLAUDE_CODE_VERSION:?CLAUDE_CODE_VERSION is required}" \
+    "${OPENSPEC_VERSION:?OPENSPEC_VERSION is required}" \
+    "${OFFICECLI_VERSION:?OFFICECLI_VERSION is required}" \
+    "${YARN_VERSION:?YARN_VERSION is required}" \
+    "${CHROME_DEVTOOLS_MCP_VERSION:?CHROME_DEVTOOLS_MCP_VERSION is required}" \
+    "${OPENCODE_VERSION:?OPENCODE_VERSION is required}" \
+    "${OPENCODE_PLUGIN_COPILOT_USAGE_VERSION:?OPENCODE_PLUGIN_COPILOT_USAGE_VERSION is required}" \
+    "${CODEX_RELEASE:?CODEX_RELEASE is required}" \
+    "${RTK_VERSION:?RTK_VERSION is required}" \
+    "${CODEGRAPH_VERSION:?CODEGRAPH_VERSION is required}" \
+    "${KICKSTART_NVIM_REF:?KICKSTART_NVIM_REF is required}" \
+    "${OPENSTACKCLIENT_REF:?OPENSTACKCLIENT_REF is required}" \
+    "${INSTALL_GO:?INSTALL_GO is required}" \
+    "${INSTALL_PYTHON:?INSTALL_PYTHON is required}" \
+    "${INSTALL_DOCKER_DAEMON:?INSTALL_DOCKER_DAEMON is required}" \
+    "${INSTALL_NEOVIM:?INSTALL_NEOVIM is required}" \
+    "${INSTALL_CLAUDE:?INSTALL_CLAUDE is required}" \
+    "${INSTALL_OPENSPEC:?INSTALL_OPENSPEC is required}" \
+    "${INSTALL_OFFICECLI:?INSTALL_OFFICECLI is required}" \
+    "${INSTALL_YARN:?INSTALL_YARN is required}" \
+    "${INSTALL_CHROME_DEVTOOLS_MCP:?INSTALL_CHROME_DEVTOOLS_MCP is required}" \
+    "${INSTALL_OPENCODE:?INSTALL_OPENCODE is required}" \
+    "${INSTALL_CODEX:?INSTALL_CODEX is required}" \
+    "${INSTALL_HERDR:?INSTALL_HERDR is required}" \
+    "${INSTALL_RTK:?INSTALL_RTK is required}" \
+    "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
+    "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}"
+
 RUN sed -i.bak 's|^URIs: http://deb\.debian\.org/debian$|URIs: http://free.nchc.org.tw/debian|' /etc/apt/sources.list.d/*.sources
 
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-	build-essential \
-	cargo \
-	ca-certificates \
-	curl \
-	gettext \
-	libcurl4-openssl-dev \
-	libexpat1-dev \
-	libssl-dev \
-	pkg-config \
-	zlib1g-dev && \
-	curl -fL "https://github.com/git/git/archive/refs/tags/v${GIT_VERSION}.tar.gz" -o /tmp/git.tar.gz && \
-	mkdir -p /tmp/git && \
-	tar -C /tmp/git --strip-components=1 -xzf /tmp/git.tar.gz && \
-	make -C /tmp/git prefix=/usr/local all && \
-	make -C /tmp/git prefix=/usr/local DESTDIR=/git-install install && \
-	rm -rf /tmp/git /tmp/git.tar.gz && \
-	apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        cargo \
+        curl \
+        file \
+        libcurl4-openssl-dev \
+        libexpat1-dev \
+        libssl-dev \
+        pkg-config \
+        zlib1g-dev
+
+RUN curl -fL "https://github.com/git/git/archive/refs/tags/v${GIT_VERSION}.tar.gz" -o /tmp/git.tar.gz && \
+    mkdir -p /tmp/git && \
+    tar -C /tmp/git --strip-components=1 -xzf /tmp/git.tar.gz && \
+    make -C /tmp/git -j"$(nproc)" prefix=/usr/local NO_GETTEXT=YesPlease NO_TCLTK=YesPlease all && \
+    make -C /tmp/git prefix=/usr/local DESTDIR=/git-install NO_GETTEXT=YesPlease NO_TCLTK=YesPlease install && \
+    find /git-install -type f -exec sh -c 'file "$1" | grep -q "ELF" && strip "$1"' _ {} \; && \
+    rm -rf /tmp/git /tmp/git.tar.gz
 
 # ---------------------------------------------------------------------------
-# Build stage: git-igitt and git-graph
-#
-# Both tools are Rust projects, so build them in a single Rust stage to share
-# the toolchain and the cargo registry. libgit2 is compiled from source and
-# linked statically via git2's `vendored-libgit2` feature, so the runtime
-# image does not need a matching libgit2 package. Only the release binaries
-# are copied into the runtime stage below.
-#
-# libgit2 must be >= 1.9.4 for worktree support. git-graph's upstream
-# Cargo.lock already uses 1.9.7, but git-igitt's lockfile still pins 1.9.2;
-# bump it explicitly with `cargo update --precise` before the `--locked`
-# build so both tools link a vendored libgit2 >= 1.9.4.
-#
-# git-igitt is patched with patch/git-igitt-delta.patch, which renders the
-# fullscreen Diff panel (toggled with `Tab`) using delta inside the TUI.
+# Build stage: Rust Git tools
 # ---------------------------------------------------------------------------
-FROM rust:1.88-trixie AS git-tools-builder
+FROM ${RUST_GIT_TOOLS_BASE} AS git-tools-builder
 
-ARG GIT_IGITT_VERSION=0.2.1
-ARG GIT_GRAPH_VERSION=0.9.1
-# libgit2-sys crate version; the +suffix is the bundled libgit2 version.
-# 0.18.5+1.9.4 is the minimum required for worktree support.
-ARG LIBGIT2_SYS_VERSION=0.18.8+1.9.7
+ARG GIT_IGITT_VERSION
+ARG GIT_GRAPH_VERSION
+ARG LIBGIT2_SYS_VERSION
 
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-	build-essential \
-	ca-certificates \
-	curl \
-	patch \
-	pkg-config \
-	zlib1g-dev && \
-	apt-get clean && rm -rf /var/lib/apt/lists/*
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-RUN curl -fL "https://github.com/git-bahn/git-graph/archive/refs/tags/v${GIT_GRAPH_VERSION}.tar.gz" -o /tmp/git-graph.tar.gz && \
-	mkdir -p /tmp/git-graph && \
-	tar -C /tmp/git-graph --strip-components=1 -xzf /tmp/git-graph.tar.gz && \
-	cargo build --release --locked \
-		--manifest-path /tmp/git-graph/Cargo.toml \
-		--features git2/vendored-libgit2 && \
-	install -Dm755 /tmp/git-graph/target/release/git-graph /git-tools-install/usr/local/bin/git-graph && \
-	rm -rf /tmp/git-graph /tmp/git-graph.tar.gz
+RUN : "${GIT_IGITT_VERSION:?GIT_IGITT_VERSION is required}" \
+    "${GIT_GRAPH_VERSION:?GIT_GRAPH_VERSION is required}" \
+    "${LIBGIT2_SYS_VERSION:?LIBGIT2_SYS_VERSION is required}"
 
-# Patch git-igitt so the fullscreen Diff panel renders through delta inside the TUI.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        patch \
+        pkg-config \
+        zlib1g-dev
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    curl -fL "https://github.com/git-bahn/git-graph/archive/refs/tags/v${GIT_GRAPH_VERSION}.tar.gz" -o /tmp/git-graph.tar.gz && \
+    mkdir -p /tmp/git-graph && \
+    tar -C /tmp/git-graph --strip-components=1 -xzf /tmp/git-graph.tar.gz && \
+    cargo build --release --locked \
+        --manifest-path /tmp/git-graph/Cargo.toml \
+        --features git2/vendored-libgit2 && \
+    install -Dm755 /tmp/git-graph/target/release/git-graph /git-tools-install/usr/local/bin/git-graph && \
+    strip /git-tools-install/usr/local/bin/git-graph && \
+    rm -rf /tmp/git-graph /tmp/git-graph.tar.gz
+
 COPY patch/git-igitt-delta.patch /tmp/git-igitt-delta.patch
 
-RUN curl -fL "https://github.com/git-bahn/git-igitt/archive/refs/tags/v${GIT_IGITT_VERSION}.tar.gz" -o /tmp/git-igitt.tar.gz && \
-	mkdir -p /tmp/git-igitt && \
-	tar -C /tmp/git-igitt --strip-components=1 -xzf /tmp/git-igitt.tar.gz && \
-	patch -p1 -d /tmp/git-igitt < /tmp/git-igitt-delta.patch && \
-	cargo update --manifest-path /tmp/git-igitt/Cargo.toml \
-		-p libgit2-sys --precise "${LIBGIT2_SYS_VERSION}" && \
-	cargo build --release --locked \
-		--manifest-path /tmp/git-igitt/Cargo.toml \
-		--features git2/vendored-libgit2 && \
-	install -Dm755 /tmp/git-igitt/target/release/git-igitt /git-tools-install/usr/local/bin/git-igitt && \
-	rm -rf /tmp/git-igitt /tmp/git-igitt.tar.gz /tmp/git-igitt-delta.patch
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    curl -fL "https://github.com/git-bahn/git-igitt/archive/refs/tags/v${GIT_IGITT_VERSION}.tar.gz" -o /tmp/git-igitt.tar.gz && \
+    mkdir -p /tmp/git-igitt && \
+    tar -C /tmp/git-igitt --strip-components=1 -xzf /tmp/git-igitt.tar.gz && \
+    patch -p1 -d /tmp/git-igitt < /tmp/git-igitt-delta.patch && \
+    cargo update --manifest-path /tmp/git-igitt/Cargo.toml \
+        -p libgit2-sys --precise "${LIBGIT2_SYS_VERSION}" && \
+    cargo build --release --locked \
+        --manifest-path /tmp/git-igitt/Cargo.toml \
+        --features git2/vendored-libgit2 && \
+    install -Dm755 /tmp/git-igitt/target/release/git-igitt /git-tools-install/usr/local/bin/git-igitt && \
+    strip /git-tools-install/usr/local/bin/git-igitt && \
+    rm -rf /tmp/git-igitt /tmp/git-igitt.tar.gz /tmp/git-igitt-delta.patch
 
 # ---------------------------------------------------------------------------
-# Build stage: herdr plugins built from source
-#
-# herdr-openspec and herdr-file-viewer have no prebuilt binaries for all
-# target architectures (herdr-file-viewer lacks linux/aarch64), and
-# `herdr plugin install` falls back to building from source. Build them in a
-# Rust stage so the toolchain and cargo intermediate artifacts stay out of the
-# runtime image. The resulting /opt/herdr tree (registry entries + managed
-# checkouts with release binaries) is copied into the runtime stage below.
+# Build stage: Herdr and all plugins
 # ---------------------------------------------------------------------------
-FROM rust:1.96-trixie AS herdr-plugins-builder
+FROM ${RUST_HERDR_BASE} AS herdr-plugins-builder
 
-ARG HERDR_OPENSPEC_REF=main
-ARG HERDR_FILE_VIEWER_REF=d17a068ee753daf5ba205bafd59c130b81b8c6c0
+ARG TARGETARCH
+ARG HERDR_VERSION
+ARG HERDR_SHA256_LINUX_X86_64
+ARG HERDR_SHA256_LINUX_AARCH64
+ARG HERDR_OPENSPEC_REF
+ARG HERDR_FILE_VIEWER_REF
+ARG HERDR_LAST_REF
+ARG HERDR_PANE_ID_REF
 
-ENV PATH="/usr/local/cargo/bin:${PATH}"
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-	ca-certificates \
-	curl \
-	git && \
-	apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN : "${HERDR_VERSION:?HERDR_VERSION is required}" \
+    "${HERDR_SHA256_LINUX_X86_64:?HERDR_SHA256_LINUX_X86_64 is required}" \
+    "${HERDR_SHA256_LINUX_AARCH64:?HERDR_SHA256_LINUX_AARCH64 is required}" \
+    "${HERDR_OPENSPEC_REF:?HERDR_OPENSPEC_REF is required}" \
+    "${HERDR_FILE_VIEWER_REF:?HERDR_FILE_VIEWER_REF is required}" \
+    "${HERDR_LAST_REF:?HERDR_LAST_REF is required}" \
+    "${HERDR_PANE_ID_REF:?HERDR_PANE_ID_REF is required}"
 
-RUN curl -fsSL https://herdr.dev/install.sh \
-	| HERDR_INSTALL_DIR=/usr/local/bin sh
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        file \
+        git \
+        pkg-config \
+        xz-utils
 
-RUN XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_OPENSPEC_REF}" optioni/herdr-openspec -y && \
-	checkout="$(find /opt/herdr/plugins/github-installations -path '*herdr-openspec*/checkout/herdr-plugin.toml' -print -quit)" && \
-	test -n "${checkout}" || (echo "herdr-openspec checkout not found" >&2; exit 1) && \
-	checkout="${checkout%/herdr-plugin.toml}" && \
-	strip "${checkout}/target/release/herdr-openspec" && \
-	find "${checkout}/target" -mindepth 1 -maxdepth 1 ! -name release -exec rm -rf {} + && \
-	find "${checkout}/target/release" -mindepth 1 -maxdepth 1 ! -name herdr-openspec -exec rm -rf {} +
+RUN case "${TARGETARCH}" in \
+        amd64) herdr_arch=x86_64; herdr_sha="${HERDR_SHA256_LINUX_X86_64}" ;; \
+        arm64) herdr_arch=aarch64; herdr_sha="${HERDR_SHA256_LINUX_AARCH64}" ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    curl -fL "https://github.com/herdrdev/herdr/releases/download/v${HERDR_VERSION}/herdr-linux-${herdr_arch}" -o /tmp/herdr && \
+    echo "${herdr_sha}  /tmp/herdr" | sha256sum -c - && \
+    install -Dm755 /tmp/herdr /usr/local/bin/herdr && \
+    strip /usr/local/bin/herdr && \
+    rm -f /tmp/herdr
 
-RUN XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_FILE_VIEWER_REF}" smarzban/herdr-file-viewer -y && \
-	checkout="$(find /opt/herdr/plugins/github-installations -path '*herdr-file-viewer*/checkout/herdr-plugin.toml' -print -quit)" && \
-	test -n "${checkout}" || (echo "herdr-file-viewer checkout not found" >&2; exit 1) && \
-	checkout="${checkout%/herdr-plugin.toml}" && \
-	strip "${checkout}/target/release/herdr-file-viewer" && \
-	find "${checkout}/target" -mindepth 1 -maxdepth 1 ! -name release -exec rm -rf {} + && \
-	find "${checkout}/target/release" -mindepth 1 -maxdepth 1 ! -name herdr-file-viewer -exec rm -rf {} +
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_OPENSPEC_REF}" optioni/herdr-openspec -y && \
+    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_FILE_VIEWER_REF}" smarzban/herdr-file-viewer -y && \
+    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_LAST_REF}" lmilojevicc/herdr-last -y && \
+    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_PANE_ID_REF}" imtim/herdr-pane-id -y
+
+# Verify expected plugins exist, then strip and prune checkouts.
+RUN XDG_CONFIG_HOME=/opt herdr plugin list && \
+    for plugin in herdr-openspec herdr-file-viewer herdr-last pane-id; do \
+        manifest="$(find /opt/herdr/plugins -name herdr-plugin.toml -print | grep "${plugin}" | head -n1)"; \
+        test -n "${manifest}" || { echo "herdr plugin manifest not found: ${plugin}" >&2; find /opt/herdr -name herdr-plugin.toml -print >&2; exit 1; }; \
+    done && \
+    find /opt/herdr/plugins -name herdr-plugin.toml -print | while IFS= read -r manifest; do \
+        checkout="${manifest%/herdr-plugin.toml}"; \
+        case "$checkout" in */checkout) ;; *) continue ;; esac; \
+        find "${checkout}" -type f -perm -u+x -exec sh -c 'if command -v file >/dev/null 2>&1 && file "$1" | grep -q "ELF"; then strip "$1" || true; fi' _ {} \; || true; \
+        if [ -d "${checkout}/target" ]; then \
+            find "${checkout}/target" -mindepth 1 -maxdepth 1 ! -name release -exec rm -rf {} + 2>/dev/null || true; \
+            if [ -d "${checkout}/target/release" ]; then \
+                find "${checkout}/target/release" -mindepth 1 -maxdepth 1 -type f ! -perm -111 -delete 2>/dev/null || true; \
+                find "${checkout}/target/release" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} + 2>/dev/null || true; \
+            fi; \
+        fi; \
+        rm -rf "${checkout}/.git" "${checkout}/tests" "${checkout}/test" "${checkout}/examples" "${checkout}/docs" "${checkout}/assets"; \
+    done && \
+    find /opt/herdr -type d -name .git -prune -exec rm -rf {} + 2>/dev/null || true && \
+    find /opt/herdr -type d \( -name tests -o -name test -o -name examples \) -prune -exec rm -rf {} + 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
+# Build stage: npm global packages
+# ---------------------------------------------------------------------------
+FROM ${NODE_BASE} AS npm-builder
+
+ARG NPM_PKG_VER_NEOVIM
+ARG NPM_PKG_VER_TREE_SITTER
+ARG CLAUDE_CODE_VERSION
+ARG OPENSPEC_VERSION
+ARG OFFICECLI_VERSION
+ARG YARN_VERSION
+ARG CHROME_DEVTOOLS_MCP_VERSION
+ARG INSTALL_NEOVIM
+ARG INSTALL_CLAUDE
+ARG INSTALL_OPENSPEC
+ARG INSTALL_OFFICECLI
+ARG INSTALL_YARN
+ARG INSTALL_CHROME_DEVTOOLS_MCP
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+RUN : "${NPM_PKG_VER_NEOVIM:?NPM_PKG_VER_NEOVIM is required}" \
+    "${NPM_PKG_VER_TREE_SITTER:?NPM_PKG_VER_TREE_SITTER is required}" \
+    "${CLAUDE_CODE_VERSION:?CLAUDE_CODE_VERSION is required}" \
+    "${OPENSPEC_VERSION:?OPENSPEC_VERSION is required}" \
+    "${OFFICECLI_VERSION:?OFFICECLI_VERSION is required}" \
+    "${YARN_VERSION:?YARN_VERSION is required}" \
+    "${CHROME_DEVTOOLS_MCP_VERSION:?CHROME_DEVTOOLS_MCP_VERSION is required}" \
+    "${INSTALL_NEOVIM:?INSTALL_NEOVIM is required}" \
+    "${INSTALL_CLAUDE:?INSTALL_CLAUDE is required}" \
+    "${INSTALL_OPENSPEC:?INSTALL_OPENSPEC is required}" \
+    "${INSTALL_OFFICECLI:?INSTALL_OFFICECLI is required}" \
+    "${INSTALL_YARN:?INSTALL_YARN is required}" \
+    "${INSTALL_CHROME_DEVTOOLS_MCP:?INSTALL_CHROME_DEVTOOLS_MCP is required}"
+
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    packages=(); \
+    if [ "${INSTALL_NEOVIM}" = "true" ]; then \
+        packages+=("neovim@${NPM_PKG_VER_NEOVIM}" "tree-sitter-cli@${NPM_PKG_VER_TREE_SITTER}"); \
+    fi; \
+    if [ "${INSTALL_CLAUDE}" = "true" ]; then packages+=("@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"); fi; \
+    if [ "${INSTALL_OPENSPEC}" = "true" ]; then packages+=("@fission-ai/openspec@${OPENSPEC_VERSION}"); fi; \
+    if [ "${INSTALL_OFFICECLI}" = "true" ]; then packages+=("@officecli/officecli@${OFFICECLI_VERSION}"); fi; \
+    if [ "${INSTALL_YARN}" = "true" ]; then packages+=("yarn@${YARN_VERSION}"); fi; \
+    if [ "${INSTALL_CHROME_DEVTOOLS_MCP}" = "true" ]; then packages+=("chrome-devtools-mcp@${CHROME_DEVTOOLS_MCP_VERSION}"); fi; \
+    mkdir -p /npm-global/bin /npm-global/lib/node_modules; \
+    if [ "${#packages[@]}" -gt 0 ]; then npm install --global --prefix /npm-global "${packages[@]}"; fi; \
+    find /npm-global -type d \( -name .cache -o -name tests -o -name test \) -prune -exec rm -rf {} + 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # Runtime image
 # ---------------------------------------------------------------------------
-FROM node:26-trixie
+FROM ${NODE_BASE} AS runtime
 
-ARG INSTALL_PYTHON=false
-ARG GO_VERSION=1.24.5
-ARG GIT_USER_NAME
-ARG GIT_USER_EMAIL
 ARG TARGETARCH
-ARG LAZYGIT_VERSION=0.55.1
-ARG GLOW_VERSION=3.1.0
-ARG BAT_VERSION=0.27.0
-ARG DELTA_VERSION=0.23.0
-ARG NVIM_VERSION=0.12.3
-ARG FZF_VERSION=0.73.1
-ARG FD_VERSION=10.4.2
-ARG NPM_PKG_VER_NEOVIM=5.4.0
-ARG NPM_PKG_VER_TREE_SITTER=0.26.9
+ARG GO_VERSION
+ARG LAZYGIT_VERSION
+ARG GLOW_VERSION
+ARG BAT_VERSION
+ARG DELTA_VERSION
+ARG NVIM_VERSION
+ARG FZF_VERSION
+ARG FD_VERSION
+ARG OPENCODE_VERSION
+ARG OPENCODE_PLUGIN_COPILOT_USAGE_VERSION
+ARG CODEX_RELEASE
+ARG RTK_VERSION
+ARG CODEGRAPH_VERSION
+ARG KICKSTART_NVIM_REF
+ARG OPENSTACKCLIENT_REF
+ARG INSTALL_GO
+ARG INSTALL_PYTHON
+ARG INSTALL_DOCKER_DAEMON
+ARG INSTALL_NEOVIM
+ARG INSTALL_OPENCODE
+ARG INSTALL_CODEX
+ARG INSTALL_HERDR
+ARG INSTALL_RTK
+ARG INSTALL_CODEGRAPH
+ARG INSTALL_TREESITTER_TOOLCHAIN
 
-# 1. Use a mirror for Debian package repositories.
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+RUN : "${TARGETARCH:?TARGETARCH is required}" \
+    "${GO_VERSION:?GO_VERSION is required}" \
+    "${LAZYGIT_VERSION:?LAZYGIT_VERSION is required}" \
+    "${GLOW_VERSION:?GLOW_VERSION is required}" \
+    "${BAT_VERSION:?BAT_VERSION is required}" \
+    "${DELTA_VERSION:?DELTA_VERSION is required}" \
+    "${NVIM_VERSION:?NVIM_VERSION is required}" \
+    "${FZF_VERSION:?FZF_VERSION is required}" \
+    "${FD_VERSION:?FD_VERSION is required}" \
+    "${OPENCODE_VERSION:?OPENCODE_VERSION is required}" \
+    "${OPENCODE_PLUGIN_COPILOT_USAGE_VERSION:?OPENCODE_PLUGIN_COPILOT_USAGE_VERSION is required}" \
+    "${CODEX_RELEASE:?CODEX_RELEASE is required}" \
+    "${RTK_VERSION:?RTK_VERSION is required}" \
+    "${CODEGRAPH_VERSION:?CODEGRAPH_VERSION is required}" \
+    "${KICKSTART_NVIM_REF:?KICKSTART_NVIM_REF is required}" \
+    "${OPENSTACKCLIENT_REF:?OPENSTACKCLIENT_REF is required}" \
+    "${INSTALL_GO:?INSTALL_GO is required}" \
+    "${INSTALL_PYTHON:?INSTALL_PYTHON is required}" \
+    "${INSTALL_DOCKER_DAEMON:?INSTALL_DOCKER_DAEMON is required}" \
+    "${INSTALL_NEOVIM:?INSTALL_NEOVIM is required}" \
+    "${INSTALL_OPENCODE:?INSTALL_OPENCODE is required}" \
+    "${INSTALL_CODEX:?INSTALL_CODEX is required}" \
+    "${INSTALL_HERDR:?INSTALL_HERDR is required}" \
+    "${INSTALL_RTK:?INSTALL_RTK is required}" \
+    "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
+    "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}"
+
+# Use a mirror for Debian package repositories.
 RUN sed -i.bak 's|^URIs: http://deb\.debian\.org/debian$|URIs: http://free.nchc.org.tw/debian|' /etc/apt/sources.list.d/*.sources
 
-# 2. Install packages provided by the Debian repositories.
-#    libcurl4t64/libexpat1/zlib1g are the runtime libraries Git needs.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-	bash \
-	bubblewrap \
-	ca-certificates \
-#	chromium \
-	curl \
-#	fonts-noto-cjk \
-	gcc \
-	less \
-	libcurl4t64 \
-	libexpat1 \
-	libicu-dev \
-	make \
-	perl \
-	procps \
-	ripgrep \
-#	tig \
-	tmux \
-	tzdata \
-	unzip \
-	wget \
-	zlib1g \
-	zsh && \
-	apt-get clean && rm -rf /var/lib/apt/lists/*
+# Runtime packages explicitly required by the slim base. Compilers/headers are
+# only installed when the treesitter toolchain is explicitly requested; make is
+# installed by default because common workflows depend on it.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        bash \
+        bubblewrap \
+        ca-certificates \
+        curl \
+        less \
+        libcurl4t64 \
+        libexpat1 \
+        make \
+        openssh-client \
+        perl \
+        procps \
+        python3 \
+        ripgrep \
+        tmux \
+        tzdata \
+        unzip \
+        wget \
+        zlib1g \
+        zsh && \
+    if [ "${INSTALL_TREESITTER_TOOLCHAIN}" = "true" ]; then \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev; \
+    fi
 
-# Install the Git compiled in the git-builder stage.
+# Git compiled, stripped, and reduced in the builder stage.
 COPY --from=git-builder /git-install/usr/local/ /usr/local/
 RUN git --version
 
-# Install git-graph and git-igitt compiled in the git-tools-builder stage.
+# git-graph and git-igitt compiled and stripped in the builder stage.
 COPY --from=git-tools-builder /git-tools-install/usr/local/bin/ /usr/local/bin/
 RUN git-graph --help >/dev/null && git-igitt --help >/dev/null
 
-# 3. Install Docker Engine and plugins from Docker's official repository.
-RUN install -m 0755 -d /etc/apt/keyrings && \
-	curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && \
-	chmod a+r /etc/apt/keyrings/docker.asc && \
-	echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list && \
-	apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-		containerd.io \
-		docker-buildx-plugin \
-		docker-ce \
-		docker-ce-cli \
-		docker-compose-plugin && \
-	apt-get clean && rm -rf /var/lib/apt/lists/*
+# Docker client components only; the daemon is an explicit opt-in.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    install -m 0755 -d /etc/apt/keyrings && \
+    curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && \
+    chmod a+r /etc/apt/keyrings/docker.asc && \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list && \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        docker-ce-cli \
+        docker-buildx-plugin \
+        docker-compose-plugin && \
+    if [ "${INSTALL_DOCKER_DAEMON}" = "true" ]; then \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-ce containerd.io; \
+    fi
 
-# 4. Install lazygit from its GitHub release.
+# Download and verify release binaries in one layer.
 RUN case "${TARGETARCH}" in \
-		amd64) lazygit_arch=x86_64 ;; \
-		arm64) lazygit_arch=arm64 ;; \
-		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
-	esac && \
-	curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v${LAZYGIT_VERSION}/lazygit_${LAZYGIT_VERSION}_Linux_${lazygit_arch}.tar.gz" \
-		| tar -xz -C /usr/local/bin lazygit
+        amd64) lazygit_arch=x86_64; glow_arch=x86_64; bat_arch=x86_64-unknown-linux-gnu; delta_arch=x86_64-unknown-linux-gnu; fzf_arch=linux_amd64; fd_arch=x86_64-unknown-linux-gnu ;; \
+        arm64) lazygit_arch=arm64; glow_arch=arm64; bat_arch=aarch64-unknown-linux-gnu; delta_arch=aarch64-unknown-linux-gnu; fzf_arch=linux_arm64; fd_arch=aarch64-unknown-linux-gnu ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v${LAZYGIT_VERSION}/lazygit_${LAZYGIT_VERSION}_Linux_${lazygit_arch}.tar.gz" \
+        | tar -xz -C /usr/local/bin lazygit && \
+    curl -fsSL "https://github.com/charmbracelet/glow/releases/download/v${GLOW_VERSION}/glow_${GLOW_VERSION}_Linux_${glow_arch}.tar.gz" \
+        | tar -xz -C /usr/local/bin --strip-components=1 "glow_${GLOW_VERSION}_Linux_${glow_arch}/glow" && \
+    curl -fsSL "https://github.com/sharkdp/bat/releases/download/v${BAT_VERSION}/bat-v${BAT_VERSION}-${bat_arch}.tar.gz" \
+        | tar -xz -C /usr/local/bin --strip-components=1 "bat-v${BAT_VERSION}-${bat_arch}/bat" && \
+    curl -fsSL "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/delta-${DELTA_VERSION}-${delta_arch}.tar.gz" \
+        | tar -xz -C /usr/local/bin --strip-components=1 "delta-${DELTA_VERSION}-${delta_arch}/delta" && \
+    curl -fsSL "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-${fzf_arch}.tar.gz" \
+        | tar -xz -C /usr/local/bin fzf && \
+    curl -fsSL "https://github.com/sharkdp/fd/releases/download/v${FD_VERSION}/fd-v${FD_VERSION}-${fd_arch}.tar.gz" \
+        | tar -xz -C /usr/local/bin --strip-components=1 "fd-v${FD_VERSION}-${fd_arch}/fd" && \
+    lazygit --version && glow --version && bat --version && delta --version && fzf --version && fd --version
 
-# 4b. Install glow, a terminal Markdown renderer, from its GitHub release.
-#     Official prebuilt Linux binaries exist for both supported architectures,
-#     so glow is downloaded instead of compiled (no build stage needed).
-RUN case "${TARGETARCH}" in \
-		amd64) glow_arch=x86_64 ;; \
-		arm64) glow_arch=arm64 ;; \
-		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
-	esac && \
-	curl -fsSL "https://github.com/charmbracelet/glow/releases/download/v${GLOW_VERSION}/glow_${GLOW_VERSION}_Linux_${glow_arch}.tar.gz" \
-		| tar -xz -C /usr/local/bin --strip-components=1 "glow_${GLOW_VERSION}_Linux_${glow_arch}/glow" && \
-	glow --version
+# Neovim and its config. Keep the toolchain out of the final runtime image.
+RUN if [ "${INSTALL_NEOVIM}" = "true" ]; then \
+        case "${TARGETARCH}" in \
+            arm64) nvim_arch=linux-arm64 ;; \
+            amd64) nvim_arch=linux-x86_64 ;; \
+            *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+        esac; \
+        curl -fL "https://github.com/neovim/neovim/releases/download/v${NVIM_VERSION}/nvim-${nvim_arch}.tar.gz" -o /tmp/nvim-linux.tar.gz; \
+        rm -rf /opt/nvim-linux; \
+        mkdir -p /opt/nvim-linux; \
+        chmod a+rX /opt/nvim-linux; \
+        tar -C /opt/nvim-linux --strip-components=1 -xzf /tmp/nvim-linux.tar.gz; \
+        ln -sfn /opt/nvim-linux/bin/nvim /usr/local/bin/nvim; \
+        rm -f /tmp/nvim-linux.tar.gz; \
+        rm -rf /opt/nvim; \
+        git init /opt/nvim; \
+        git -C /opt/nvim remote add origin https://github.com/ogre0403/kickstart-modular.nvim.git; \
+        git -C /opt/nvim fetch --depth 1 origin "${KICKSTART_NVIM_REF}"; \
+        git -C /opt/nvim checkout --detach FETCH_HEAD; \
+        rm -rf /opt/nvim/.git /opt/nvim/tests /opt/nvim/assets; \
+    fi
 
-# 4c. Install bat, a cat clone with syntax highlighting, from its GitHub
-#     release. Official prebuilt Linux binaries exist for both supported
-#     architectures, so bat is downloaded instead of compiled (no build stage
-#     needed).
-RUN case "${TARGETARCH}" in \
-		amd64) bat_arch=x86_64-unknown-linux-gnu ;; \
-		arm64) bat_arch=aarch64-unknown-linux-gnu ;; \
-		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
-	esac && \
-	curl -fsSL "https://github.com/sharkdp/bat/releases/download/v${BAT_VERSION}/bat-v${BAT_VERSION}-${bat_arch}.tar.gz" \
-		| tar -xz -C /usr/local/bin --strip-components=1 "bat-v${BAT_VERSION}-${bat_arch}/bat" && \
-	bat --version
-
-# 4d. Install delta, a syntax-highlighting pager for Git diffs, from its
-#     GitHub release. Official prebuilt Linux binaries exist for both
-#     supported architectures, so delta is downloaded instead of compiled
-#     (no build stage needed).
-RUN case "${TARGETARCH}" in \
-		amd64) delta_arch=x86_64-unknown-linux-gnu ;; \
-		arm64) delta_arch=aarch64-unknown-linux-gnu ;; \
-		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
-	esac && \
-	curl -fsSL "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/delta-${DELTA_VERSION}-${delta_arch}.tar.gz" \
-		| tar -xz -C /usr/local/bin --strip-components=1 "delta-${DELTA_VERSION}-${delta_arch}/delta" && \
-	delta --version
-
-# 5. Install Neovim, fzf, fd, plugins, tools, and Lua configuration.
-RUN case "${TARGETARCH}" in \
-		arm64) \
-			nvim_arch=linux-arm64 \
-			fzf_arch=linux_arm64 \
-			fd_arch=aarch64-unknown-linux-gnu \
-			;; \
-		amd64) \
-			nvim_arch=linux-x86_64 \
-			fzf_arch=linux_amd64 \
-			fd_arch=x86_64-unknown-linux-gnu \
-			;; \
-		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
-	esac && \
-	curl -fL "https://github.com/neovim/neovim/releases/download/v${NVIM_VERSION}/nvim-${nvim_arch}.tar.gz" -o /nvim-linux.tar.gz && \
-	curl -fL "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-${fzf_arch}.tar.gz" -o /fzf.tar.gz && \
-	curl -fL "https://github.com/sharkdp/fd/releases/download/v${FD_VERSION}/fd-v${FD_VERSION}-${fd_arch}.tar.gz" -o /fd.tar.gz && \
-	rm -rf /opt/nvim-linux /opt/fzf /opt/fd /opt/nvim && \
-	mkdir -p /opt/nvim-linux /opt/fzf /opt/fd && \
-	chmod a+rX /opt/nvim-linux /opt/fzf /opt/fd && \
-	tar -C /opt/nvim-linux --strip-components=1 -xzf /nvim-linux.tar.gz && \
-	ln -sfn /opt/nvim-linux/bin/nvim /usr/local/bin/nvim && \
-	tar -C /opt/fzf -xzf /fzf.tar.gz && \
-	ln -sfn /opt/fzf/fzf /usr/local/bin/fzf && \
-	tar -C /opt/fd --strip-components=1 -xzf /fd.tar.gz && \
-	ln -sfn /opt/fd/fd /usr/local/bin/fd && \
-	rm -f /nvim-linux.tar.gz /fzf.tar.gz /fd.tar.gz && \
-	XDG_CONFIG_HOME=/opt npm install --global \
-		neovim@${NPM_PKG_VER_NEOVIM} \
-		tree-sitter-cli@${NPM_PKG_VER_TREE_SITTER} && \
-	git clone --depth 1 https://github.com/ogre0403/kickstart-modular.nvim.git /opt/nvim
+COPY --from=npm-builder /npm-global/ /usr/local/
 
 COPY config/nvim/nvim-pack-lock.json /opt/nvim/nvim-pack-lock.json
 
-# Configure Herdr's Neovim clipboard without changing standalone tmux behavior.
+# Configure Herdr's Neovim clipboard without changing standalone tmux behavior,
+# and guard treesitter auto-compilation when no C compiler is installed.
 COPY patch/nvim-clipboard.lua /opt/nvim/lua/nvim-clipboard.lua
-RUN grep -qx "require 'options'" /opt/nvim/init.lua && \
-	sed -i '/require '\''options'\''/i require '\''nvim-clipboard'\''' /opt/nvim/init.lua
+COPY patch/patch-nvim-treesitter.js /tmp/patch-nvim-treesitter.js
+RUN if [ "${INSTALL_NEOVIM}" = "true" ]; then \
+        grep -qx "require 'options'" /opt/nvim/init.lua && \
+        sed -i '/require '\''options'\''/i require '\''nvim-clipboard'\''' /opt/nvim/init.lua && \
+        node /tmp/patch-nvim-treesitter.js; \
+    fi && \
+    rm -f /tmp/patch-nvim-treesitter.js
 
-RUN XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall lua-language-server stylua' +qall && \
-	XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall bash-language-server shfmt' +qall && \
-	XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall yaml-language-server' +qall
+# Install the language servers used by the checked-in Neovim config.
+RUN if [ "${INSTALL_NEOVIM}" = "true" ]; then \
+        XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall lua-language-server stylua' +qall; \
+        XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall bash-language-server shfmt' +qall; \
+        XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall yaml-language-server' +qall; \
+        rm -rf /root/.npm; \
+    fi
 
-# 6. Install zsh-in-docker and configure Oh My Zsh.
-RUN sh -c "$(wget -O- https://github.com/deluan/zsh-in-docker/releases/download/v1.2.1/zsh-in-docker.sh)" -- \
-	-t agnoster \
-	-p git \
-	-p z \
-	-p terraform \
-	-p virtualenv \
-	-p https://github.com/zsh-users/zsh-autosuggestions \
-	-a 'export TERM=xterm-256color' \
-	-a 'export PAGER="less -FRX"' \
-	-a 'export GIT_PAGER="delta"' \
-	-a 'export LESS="FRX"' \
-	-a 'ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=2"' \
-	-a 'AGNOSTER_CONTEXT_BG=52' \
-	-a 'AGNOSTER_CONTEXT_FG=white' \
-	-a 'AGNOSTER_DIR_BG=cyan' \
-	-a 'AGNOSTER_DIR_FG=black' \
-	-p https://github.com/zsh-users/zsh-completions
+# Preinstall common treesitter parsers. When the toolchain is not requested,
+# install gcc/libc6-dev temporarily for this layer and purge them before commit.
+# make stays installed as a default runtime tool.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    if [ "${INSTALL_NEOVIM}" = "true" ]; then \
+        if [ "${INSTALL_TREESITTER_TOOLCHAIN}" != "true" ]; then \
+            apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev; \
+        fi; \
+        XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless \
+            "+lua local ok, ts = pcall(require, 'nvim-treesitter'); if not ok then error('nvim-treesitter is unavailable') end; local task = ts.install({ 'bash', 'c', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'vim', 'vimdoc', 'python', 'javascript', 'typescript', 'tsx', 'go', 'rust', 'json', 'yaml', 'toml', 'hcl', 'terraform', 'dockerfile', 'make', 'zsh', 'gitignore', 'gitcommit', 'css', 'sql' }); task:wait(600000)" \
+            +qall; \
+        test -f /opt/nvim-data/nvim/site/parser/vimdoc.so; \
+        test -f /opt/nvim-data/nvim/site/parser/query.so; \
+        test -f /opt/nvim-data/nvim/site/parser/html.so; \
+        test -f /opt/nvim-data/nvim/site/parser/hcl.so; \
+        test -f /opt/nvim-data/nvim/site/parser/dockerfile.so; \
+        test -f /opt/nvim-data/nvim/site/parser/make.so; \
+        if [ "${INSTALL_TREESITTER_TOOLCHAIN}" != "true" ]; then \
+            DEBIAN_FRONTEND=noninteractive apt-get purge -y --auto-remove gcc libc6-dev; \
+        fi; \
+    fi
 
-ENV TZ="Asia/Taipei"
+# Install zsh-in-docker by downloading the pinned script first; failure is not
+# hidden by a pipeline. -x avoids locales-all and other installer dependencies.
+RUN curl -fsSL "https://github.com/deluan/zsh-in-docker/releases/download/v1.2.1/zsh-in-docker.sh" -o /tmp/zsh-in-docker.sh && \
+    sh /tmp/zsh-in-docker.sh -x \
+        -t agnoster \
+        -p git \
+        -p z \
+        -p terraform \
+        -p virtualenv \
+        -p https://github.com/zsh-users/zsh-autosuggestions \
+        -a 'export TERM=xterm-256color' \
+        -a 'export PAGER="less -FRX"' \
+        -a 'export GIT_PAGER="delta"' \
+        -a 'export LESS="FRX"' \
+        -a 'ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE="fg=2"' \
+        -a 'AGNOSTER_CONTEXT_BG=52' \
+        -a 'AGNOSTER_CONTEXT_FG=white' \
+        -a 'AGNOSTER_DIR_BG=cyan' \
+        -a 'AGNOSTER_DIR_FG=black' \
+        -p https://github.com/zsh-users/zsh-completions && \
+    rm -f /tmp/zsh-in-docker.sh
 
-ENV DISPLAY="host.docker.internal:0"
+ENV TZ="Asia/Taipei" \
+    DISPLAY="host.docker.internal:0"
 
 RUN ln -sf /usr/share/zoneinfo/${TZ} /etc/localtime && \
-	echo ${TZ} > /etc/timezone
+    echo ${TZ} > /etc/timezone
 
+# Static Git settings have a single owner: this image layer. Runtime identity
+# is configured by agent/lib/common.sh from environment variables.
 RUN git config --global worktree.useRelativePaths true && \
-	git config --global core.pager delta && \
-	git config --global delta.side-by-side true && \
-	(test -z "${GIT_USER_NAME}" || test -z "${GIT_USER_EMAIL}" || ( \
-		git config --global user.name "${GIT_USER_NAME}" && \
-		git config --global user.email "${GIT_USER_EMAIL}" \
-	)) && \
-	git config --global alias.st status && \
-	git config --global alias.br branch
+    git config --global color.ui auto && \
+    git config --global core.pager delta && \
+    git config --global delta.side-by-side true && \
+    git config --global alias.st status && \
+    git config --global alias.br branch
 
 RUN sed -i '/## Main/i prompt_newline() { \n\
  if [[ -n $CURRENT_BG ]]; then\n\
@@ -341,93 +614,105 @@ RUN sed -i '/## Main/i prompt_newline() { \n\
  echo -n " %{%f%}"\n\
  CURRENT_BG=''\n\
 }' /root/.oh-my-zsh/themes/agnoster.zsh-theme && \
-	sed -i 's/  prompt_hg/  prompt_hg\n  prompt_newline/' /root/.oh-my-zsh/themes/agnoster.zsh-theme
+    sed -i 's/  prompt_hg/  prompt_hg\n  prompt_newline/' /root/.oh-my-zsh/themes/agnoster.zsh-theme
 
-# Match actual makefile names on bind mounts and retry if opening a candidate fails.
 COPY patch/patch-make-completion.js /tmp/patch-make-completion.js
 RUN node /tmp/patch-make-completion.js && rm /tmp/patch-make-completion.js
 
-RUN if [ "${INSTALL_PYTHON}" = "true" ]; then \
-		apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 python3-pip python3-venv && \
-		python3 -m venv /root/.venv && \
-		/root/.venv/bin/pip install git+https://opendev.org/openstack/python-openstackclient@stable/2026.1 && \
-		apt-get clean && rm -rf /var/lib/apt/lists/*; \
-	fi
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    if [ "${INSTALL_PYTHON}" = "true" ]; then \
+        apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 python3-pip python3-venv && \
+        python3 -m venv /root/.venv && \
+        /root/.venv/bin/pip install "git+https://opendev.org/openstack/python-openstackclient@${OPENSTACKCLIENT_REF}" && \
+        ln -sfn /root/.venv/bin/openstack /usr/local/bin/openstack; \
+    fi
 
-RUN case "${TARGETARCH}" in \
-		amd64) go_arch=amd64 ;; \
-		arm64) go_arch=arm64 ;; \
-		*) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
-	esac && \
-	curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${go_arch}.tar.gz" \
-		| tar -C /usr/local -xz
+RUN if [ "${INSTALL_GO}" = "true" ]; then \
+        case "${TARGETARCH}" in \
+            amd64) go_arch=amd64 ;; \
+            arm64) go_arch=arm64 ;; \
+            *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+        esac; \
+        curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${go_arch}.tar.gz" | tar -C /usr/local -xz; \
+        ln -sfn /usr/local/go/bin/go /usr/local/bin/go; \
+        ln -sfn /usr/local/go/bin/gofmt /usr/local/bin/gofmt; \
+    fi
 
-RUN npm install --global \
-		@anthropic-ai/claude-code \
-		@fission-ai/openspec@latest
+RUN if [ "${INSTALL_CODEX}" = "true" ]; then \
+        mkdir -p /opt/codex; \
+        curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_RELEASE="${CODEX_RELEASE}" CODEX_HOME=/opt/codex CODEX_INSTALL_DIR=/usr/local/bin sh; \
+        if [ -f /usr/local/bin/codex ]; then strip /usr/local/bin/codex 2>/dev/null || true; fi; \
+        find /opt/codex -type d -name .git -prune -exec rm -rf {} + 2>/dev/null || true; \
+        find /opt/codex -type d \( -name tests -o -name test -o -name assets -o -name voice -o -name voices \) -prune -exec rm -rf {} + 2>/dev/null || true; \
+    fi
 
-RUN mkdir -p /opt/codex && \
-    curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_HOME=/opt/codex CODEX_INSTALL_DIR=/usr/local/bin sh
+RUN if [ "${INSTALL_OPENCODE}" = "true" ]; then \
+        curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path --version "${OPENCODE_VERSION}"; \
+        ln -sfn /root/.opencode/bin/opencode /usr/local/bin/opencode; \
+    fi
 
-RUN	curl -fsSL https://opencode.ai/v2/install       | bash -s -- --no-modify-path
+RUN if [ "${INSTALL_RTK}" = "true" ]; then \
+        curl -fsSL "https://raw.githubusercontent.com/rtk-ai/rtk/${RTK_VERSION}/install.sh" | RTK_VERSION="${RTK_VERSION}" RTK_INSTALL_DIR=/usr/local/bin sh; \
+        if [ -f /usr/local/bin/rtk ]; then strip /usr/local/bin/rtk 2>/dev/null || true; fi; \
+    fi
 
-RUN npm install -g @officecli/officecli
+RUN if [ "${INSTALL_CODEGRAPH}" = "true" ]; then \
+        curl -fsSL "https://raw.githubusercontent.com/colbymchenry/codegraph/${CODEGRAPH_VERSION}/install.sh" | CODEGRAPH_VERSION="${CODEGRAPH_VERSION}" CODEGRAPH_BIN_DIR=/usr/local/bin sh; \
+    fi
 
-RUN	npm install --global yarn
+# Install Herdr and all plugins from the builder stage; runtime never installs
+# or compiles them. The optional switch only removes the copied artifacts.
+COPY --from=herdr-plugins-builder /usr/local/bin/herdr /usr/local/bin/herdr
+COPY --from=herdr-plugins-builder /opt/herdr /opt/herdr
 
-RUN npm i chrome-devtools-mcp@latest -g
-
-ENV PATH="/usr/local/go/bin:/root/.opencode/bin:/root/.local/bin:${PATH}" \
-	HERDR_CONFIG_PATH="/opt/herdr/config.toml" \
-	LANG="C.UTF-8" \
-	LANGUAGE="C.UTF-8" \
-	LC_CTYPE="C.UTF-8" \
-	LC_ALL="C.UTF-8" \
-	CLAUDE_CODE_USE_BEDROCK="1"
-
-RUN for profile in /root/.profile /root/.zprofile /root/.zshrc; do \
-		printf '%s\n' 'export PATH="/usr/local/go/bin:/root/.opencode/bin:/root/.local/bin:$PATH"' >> "$profile"; \
-		printf '%s\n' "alias nvim='XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state /usr/local/bin/nvim'" >> "$profile"; \
-		printf '%s\n' "alias herdr='XDG_CONFIG_HOME=/opt /usr/local/bin/herdr'" >> "$profile"; \
-		printf '%s\n' "alias opencode='XDG_CONFIG_HOME=/opt opencode'" >> "$profile"; \
-		printf '%s\n' "alias oc='XDG_CONFIG_HOME=/opt opencode --auto'" >> "$profile"; \
-		printf '%s\n' "alias os='openstack'" >> "$profile"; \
-	done && \
-	printf '%s\n' 'if [ -f /root/.venv/bin/activate ]; then . /root/.venv/bin/activate; fi' >> /root/.zprofile
-
-RUN curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh \
-	| RTK_INSTALL_DIR=/usr/local/bin sh
-
-RUN curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh \
-	| CODEGRAPH_BIN_DIR=/usr/local/bin sh
-
-RUN curl -fsSL https://herdr.dev/install.sh \
-	| HERDR_INSTALL_DIR=/usr/local/bin sh
-
-RUN XDG_CONFIG_HOME=/opt opencode plugin add opencode-github-copilot-usage
+RUN if [ "${INSTALL_HERDR}" != "true" ]; then \
+        rm -f /usr/local/bin/herdr; \
+        rm -rf /opt/herdr; \
+    fi
 
 COPY config/tmux/tmux.conf /root/.tmux.conf
-
-COPY agent/entrypoint.sh /usr/local/bin/agent-entrypoint
-COPY agent/herdr-entrypoint.sh /usr/local/bin/herdr-entrypoint
-COPY agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
-COPY agent/install_skills.sh /usr/local/bin/install_skills.sh
-COPY config/opencode/opencode.json /opt/opencode/opencode.json
-
-# Install Herdr plugins compiled in the builder stage, including their
-# registry entries and managed checkouts under /opt/herdr.
-COPY --from=herdr-plugins-builder /opt/herdr /opt/herdr
-RUN XDG_CONFIG_HOME=/opt herdr plugin install -y lmilojevicc/herdr-last
-RUN XDG_CONFIG_HOME=/opt herdr plugin install -y imtim/herdr-pane-id
-
-
-COPY config/herdr/herdr.toml       /opt/herdr/config.toml
+COPY config/herdr/herdr.toml /opt/herdr/config.toml
 COPY config/herdr/file-viewer.toml /opt/herdr/plugins/config/herdr-file-viewer/config.toml
 
-RUN chmod +x /usr/local/bin/agent-entrypoint && \
-	chmod +x /usr/local/bin/herdr-entrypoint && \
-	chmod +x /usr/local/bin/nvim-entrypoint && \
-	chmod +x /usr/local/bin/install_skills.sh
+COPY --chmod=0755 agent/entrypoint.sh /usr/local/bin/agent-entrypoint
+COPY --chmod=0755 agent/herdr-entrypoint.sh /usr/local/bin/herdr-entrypoint
+COPY --chmod=0755 agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
+COPY --chmod=0755 agent/install_skills.sh /usr/local/bin/install_skills.sh
+COPY --chmod=0644 agent/lib/common.sh /usr/local/lib/coding-agent/common.sh
+COPY config/opencode/opencode.json /opt/opencode/opencode.json
+
+ENV PATH="/root/.local/bin:${PATH}" \
+    HERDR_CONFIG_PATH="/opt/herdr/config.toml" \
+    LANG="C.UTF-8" \
+    LANGUAGE="C.UTF-8" \
+    LC_CTYPE="C.UTF-8" \
+    LC_ALL="C.UTF-8" \
+    CLAUDE_CODE_USE_BEDROCK="1"
+
+RUN tool_path="/root/.local/bin"; \
+    if [ "${INSTALL_GO}" = "true" ]; then tool_path="/usr/local/go/bin:${tool_path}"; fi; \
+    if [ "${INSTALL_OPENCODE}" = "true" ]; then tool_path="/root/.opencode/bin:${tool_path}"; fi; \
+    for profile in /root/.profile /root/.zprofile /root/.zshrc; do \
+        printf 'export PATH="%s:$PATH"\n' "$tool_path" >> "$profile"; \
+        if [ "${INSTALL_NEOVIM}" = "true" ]; then \
+            printf '%s\n' "alias nvim='XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state /usr/local/bin/nvim'" >> "$profile"; \
+        fi; \
+        if [ "${INSTALL_HERDR}" = "true" ]; then \
+            printf '%s\n' "alias herdr='XDG_CONFIG_HOME=/opt /usr/local/bin/herdr'" >> "$profile"; \
+        fi; \
+        if [ "${INSTALL_OPENCODE}" = "true" ]; then \
+            printf '%s\n' "alias opencode='XDG_CONFIG_HOME=/opt opencode'" >> "$profile"; \
+            printf '%s\n' "alias oc='XDG_CONFIG_HOME=/opt opencode --auto'" >> "$profile"; \
+        fi; \
+        if [ "${INSTALL_PYTHON}" = "true" ]; then \
+            printf '%s\n' "alias os='openstack'" >> "$profile"; \
+        fi; \
+    done && \
+    if [ "${INSTALL_PYTHON}" = "true" ]; then \
+        printf '%s\n' 'if [ -f /root/.venv/bin/activate ]; then . /root/.venv/bin/activate; fi' >> /root/.zprofile; \
+    fi
 
 # VOLUME ["/root/.local", "/root/.claude_setting", "/root/.codex"]
 

@@ -1,0 +1,10 @@
+# Allowlist: only send files the Dockerfile actually needs.
+# Keep this list narrow so VCS metadata, caches, local secrets, and editor
+# state never enter the build context.
+*
+!agent/
+!agent/**
+!config/
+!config/**
+!patch/
+!patch/**

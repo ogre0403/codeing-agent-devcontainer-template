@@ -2,12 +2,14 @@
 
 set -eu
 
-export TERM="${TERM:-xterm-256color}"
+# shellcheck source=lib/common.sh
+. /usr/local/lib/coding-agent/common.sh
+common_init
+
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/opt}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-/opt/nvim-data}"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-/opt/nvim-state}"
 
-WORKSPACE_FOLDER="${WORKSPACE_FOLDER:-/workspace}"
 HOST_PROJECT_PATH="${HOST_PROJECT_PATH:-}"
 
 args=()

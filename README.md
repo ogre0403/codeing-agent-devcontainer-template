@@ -66,22 +66,117 @@ If an AI CLI is not available in the container, its window stays open in `zsh` a
 
 
 
-## aaa
+## Build the standalone agent image
+
+The image uses `node:26-trixie-slim` and BuildKit cache mounts. The Dockerfile
+requires the arguments in `docker-bake.hcl`; building it directly without that
+file fails on purpose so a stale version cannot be used silently.
 
 ```shell
-docker build \
-  --build-arg INSTALL_PYTHON=false \
-  -f agent/Dockerfile \
-  -t codeing-agent-devcontainer:standalone .
+make build-coding-agent
 ```
 
-`make build-coding-agent` reads `user.name` and `user.email` from the host
-Git configuration and writes them to the agent image's `/root/.gitconfig`.
-Override them explicitly when needed:
+Equivalent direct entry point:
 
 ```shell
-make build-coding-agent GIT_USER_NAME="Your Name" GIT_USER_EMAIL="you@example.com"
+docker buildx bake -f docker-bake.hcl coding-agent
 ```
+
+Set `INSTALL_PYTHON=true` through Make or bake when the OpenStack client is
+needed. Other optional features are controlled by the same file:
+
+```shell
+make build-coding-agent INSTALL_PYTHON=true
+# or, for any documented switch:
+docker buildx bake -f docker-bake.hcl \
+  --var INSTALL_DOCKER_DAEMON=true \
+  --var INSTALL_CODEGRAPH=false \
+  coding-agent
+```
+
+### Version source and upgrades
+
+`docker-bake.hcl` is the single source of truth for base image digests, tool
+versions, installer versions, plugin refs, optional feature defaults, and the
+3.0 GiB image size budget. Change a version there, then rebuild. Do not add a
+second default in the Makefile or Dockerfile.
+
+The upgrade checklist is:
+
+1. Update the version and, for a base image, its digest in `docker-bake.hcl`.
+2. Run `make check-dockerfile`.
+3. Run `make build-coding-agent`.
+4. Run `make check-image-size` and `make smoke-test`.
+5. Open a pull request with the size and tool-version changes.
+
+### Optional build arguments
+
+Defaults preserve the previous feature set. Override them with `--var` or
+`BAKE_ARGS`.
+
+| Argument | Default | Effect |
+| --- | --- | --- |
+| `INSTALL_GO` | `true` | Install Go and expose `go`/`gofmt` on `PATH`. |
+| `INSTALL_PYTHON` | `true` | Install Python, the virtualenv, and the pinned OpenStack client. |
+| `INSTALL_DOCKER_DAEMON` | `false` | Add `docker-ce` and `containerd.io` for Docker-in-Docker. |
+| `INSTALL_NEOVIM` | `true` | Install Neovim, its config, Mason tools, and treesitter parsers. |
+| `INSTALL_CLAUDE` | `true` | Install the pinned Claude Code npm package. |
+| `INSTALL_OPENCODE` | `true` | Install OpenCode and the pinned Copilot usage plugin. |
+| `INSTALL_CODEX` | `true` | Install the pinned Codex release. |
+| `INSTALL_HERDR` | `true` | Copy Herdr and its four bundled plugins from the builder stage. |
+| `INSTALL_RTK` | `true` | Install the pinned RTK release. |
+| `INSTALL_CODEGRAPH` | `true` | Install the pinned CodeGraph release. |
+| `INSTALL_OPENSPEC` | `true` | Install the pinned OpenSpec npm package. |
+| `INSTALL_OFFICECLI` | `true` | Install the pinned OfficeCLI npm package. |
+| `INSTALL_YARN` | `true` | Install the pinned Yarn npm package. |
+| `INSTALL_CHROME_DEVTOOLS_MCP` | `true` | Install the pinned Chrome DevTools MCP npm package. |
+| `INSTALL_TREESITTER_TOOLCHAIN` | `false` | Keep `gcc`/`make` for live parser compilation. |
+
+### Build checks
+
+```shell
+make check-dockerfile   # docker buildx bake --check
+make check-image-size   # compares the image against IMAGE_SIZE_LIMIT_BYTES
+make smoke-test         # runs enabled tool version queries inside the image
+```
+
+CI runs the same four steps (`.github/workflows/container-image.yml`). A size
+overrun or a failed enabled-tool smoke test fails the job.
+
+### Docker behavior
+
+The default image contains only `docker-ce-cli`, `docker-buildx-plugin`, and
+`docker-compose-plugin`; it talks to the host socket mounted at
+`/var/run/docker.sock`. Docker daemon and containerd are not installed by
+default. Enable them explicitly when Docker-in-Docker is required:
+
+```shell
+make build-coding-agent BAKE_ARGS="--var INSTALL_DOCKER_DAEMON=true"
+```
+
+The default image also omits `gcc` and `make`; common treesitter parsers are
+installed at build time. Keep the compiler toolchain when live parser
+compilation is required:
+
+```shell
+make build-coding-agent BAKE_ARGS="--var INSTALL_TREESITTER_TOOLCHAIN=true"
+```
+
+### Git identity
+
+Git identity is no longer a build argument and is not written into image
+history. Set it when starting the container:
+
+```shell
+docker run --rm -it \
+  -e GIT_USER_NAME="Your Name" \
+  -e GIT_USER_EMAIL="you@example.com" \
+  ... \
+  codeing-agent-devcontainer:standalone
+```
+
+The shared entrypoint applies only the variables that are provided. Static
+pager and alias settings live in the image; the identity stays a runtime value.
 
 ```shell
 docker run --rm -it \
