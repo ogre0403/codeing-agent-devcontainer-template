@@ -48,7 +48,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 # bump it explicitly with `cargo update --precise` before the `--locked`
 # build so both tools link a vendored libgit2 >= 1.9.4.
 #
-# git-igitt is patched with agent/git-igitt-delta.patch, which renders the
+# git-igitt is patched with patch/git-igitt-delta.patch, which renders the
 # fullscreen Diff panel (toggled with `Tab`) using delta inside the TUI.
 # ---------------------------------------------------------------------------
 FROM rust:1.88-trixie AS git-tools-builder
@@ -78,7 +78,7 @@ RUN curl -fL "https://github.com/git-bahn/git-graph/archive/refs/tags/v${GIT_GRA
 	rm -rf /tmp/git-graph /tmp/git-graph.tar.gz
 
 # Patch git-igitt so the fullscreen Diff panel renders through delta inside the TUI.
-COPY agent/git-igitt-delta.patch /tmp/git-igitt-delta.patch
+COPY patch/git-igitt-delta.patch /tmp/git-igitt-delta.patch
 
 RUN curl -fL "https://github.com/git-bahn/git-igitt/archive/refs/tags/v${GIT_IGITT_VERSION}.tar.gz" -o /tmp/git-igitt.tar.gz && \
 	mkdir -p /tmp/git-igitt && \
@@ -287,7 +287,7 @@ RUN case "${TARGETARCH}" in \
 COPY config/nvim/nvim-pack-lock.json /opt/nvim/nvim-pack-lock.json
 
 # Configure Herdr's Neovim clipboard without changing standalone tmux behavior.
-COPY agent/nvim-clipboard.lua /opt/nvim/lua/nvim-clipboard.lua
+COPY patch/nvim-clipboard.lua /opt/nvim/lua/nvim-clipboard.lua
 RUN grep -qx "require 'options'" /opt/nvim/init.lua && \
 	sed -i '/require '\''options'\''/i require '\''nvim-clipboard'\''' /opt/nvim/init.lua
 
@@ -344,7 +344,7 @@ RUN sed -i '/## Main/i prompt_newline() { \n\
 	sed -i 's/  prompt_hg/  prompt_hg\n  prompt_newline/' /root/.oh-my-zsh/themes/agnoster.zsh-theme
 
 # Match actual makefile names on bind mounts and retry if opening a candidate fails.
-COPY agent/patch-make-completion.js /tmp/patch-make-completion.js
+COPY patch/patch-make-completion.js /tmp/patch-make-completion.js
 RUN node /tmp/patch-make-completion.js && rm /tmp/patch-make-completion.js
 
 RUN if [ "${INSTALL_PYTHON}" = "true" ]; then \
