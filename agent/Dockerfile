@@ -43,6 +43,11 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 # image does not need a matching libgit2 package. Only the release binaries
 # are copied into the runtime stage below.
 #
+# libgit2 must be >= 1.9.4 for worktree support. git-graph's upstream
+# Cargo.lock already uses 1.9.7, but git-igitt's lockfile still pins 1.9.2;
+# bump it explicitly with `cargo update --precise` before the `--locked`
+# build so both tools link a vendored libgit2 >= 1.9.4.
+#
 # git-igitt is patched with agent/git-igitt-delta.patch, which renders the
 # fullscreen Diff panel (toggled with `Tab`) using delta inside the TUI.
 # ---------------------------------------------------------------------------
@@ -50,6 +55,9 @@ FROM rust:1.88-trixie AS git-tools-builder
 
 ARG GIT_IGITT_VERSION=0.2.1
 ARG GIT_GRAPH_VERSION=0.9.1
+# libgit2-sys crate version; the +suffix is the bundled libgit2 version.
+# 0.18.5+1.9.4 is the minimum required for worktree support.
+ARG LIBGIT2_SYS_VERSION=0.18.8+1.9.7
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 	build-essential \
@@ -76,6 +84,8 @@ RUN curl -fL "https://github.com/git-bahn/git-igitt/archive/refs/tags/v${GIT_IGI
 	mkdir -p /tmp/git-igitt && \
 	tar -C /tmp/git-igitt --strip-components=1 -xzf /tmp/git-igitt.tar.gz && \
 	patch -p1 -d /tmp/git-igitt < /tmp/git-igitt-delta.patch && \
+	cargo update --manifest-path /tmp/git-igitt/Cargo.toml \
+		-p libgit2-sys --precise "${LIBGIT2_SYS_VERSION}" && \
 	cargo build --release --locked \
 		--manifest-path /tmp/git-igitt/Cargo.toml \
 		--features git2/vendored-libgit2 && \
