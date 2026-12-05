@@ -1,5 +1,6 @@
 CODING_AGENT_IMAGE ?= codeing-agent-devcontainer:standalone
 INSTALL_PYTHON ?=
+INSTALL_SSHD ?=
 BAKE_ARGS ?=
 
 DEVCONTAINER_IMAGE ?= devcontainer-cli
@@ -11,6 +12,7 @@ build-coding-agent:
 		-f docker-bake.hcl \
 		--var CODING_AGENT_IMAGE=$(CODING_AGENT_IMAGE) \
 		$(if $(INSTALL_PYTHON),--var INSTALL_PYTHON=$(INSTALL_PYTHON)) \
+		$(if $(INSTALL_SSHD),--var INSTALL_SSHD=$(INSTALL_SSHD)) \
 		$(BAKE_ARGS) \
 		coding-agent
 

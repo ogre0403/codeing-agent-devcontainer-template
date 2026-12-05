@@ -133,6 +133,7 @@ Defaults preserve the previous feature set. Override them with `--var` or
 | `INSTALL_CHROME_DEVTOOLS_MCP` | `true` | Install the pinned Chrome DevTools MCP npm package. |
 | `INSTALL_TREESITTER_TOOLCHAIN` | `false` | Keep `gcc`/`make` for live parser compilation. |
 | `INSTALL_CHROMIUM` | `false` | Install `chromium` and `fonts-noto-cjk`. |
+| `INSTALL_SSHD` | `false` | Install `openssh-server` for the headless Herdr machine entrypoint. |
 
 ### Build checks
 
@@ -211,6 +212,105 @@ docker run --rm -it \
   -e WORKSPACE_FOLDER=/workspace \
   codeing-agent-devcontainer:standalone
 ```
+
+## Run as a Herdr remote machine (SSH)
+
+Herdr manages another machine by connecting over SSH and starting a headless
+server there. The image contains the Herdr server, but `sshd` is an opt-in
+feature so the default image stays small:
+
+```shell
+make build-coding-agent INSTALL_SSHD=true
+```
+
+`scripts/herdr-machine.sh` wraps the container lifecycle. It publishes the SSH
+port, mounts the current directory under `/workspaces`, authorizes your SSH
+public key, and persists Herdr state and SSH host keys in named volumes. It also
+mounts the same settings volumes as `coding-agent()` (`vscocde-golang-devcontainer`,
+`opencode_setting`, `claude_setting`, `codex_setting`, `agent_setting`, and
+`opencode_config`) so the remote machine reuses your existing agent
+configuration:
+
+```shell
+./scripts/herdr-machine.sh start
+```
+
+The script uses the first existing key among `~/.ssh/id_ed25519.pub`,
+`~/.ssh/id_ecdsa.pub`, and `~/.ssh/id_rsa.pub`. Select keys explicitly when the
+client uses a different one; both options are repeatable:
+
+```shell
+./scripts/herdr-machine.sh start \
+  --authorized-key ~/.ssh/work_ed25519.pub \
+  --workspace ~/projects/api \
+  --workspace ~/projects/web
+```
+
+On the client machine, add the server with the address printed by the script:
+
+```shell
+herdr machine add ssh://root@<server-host>:2222 --label <label>
+```
+
+The first connection asks you to accept the container's SSH host key. To
+pre-accept it, connect once with `ssh -p 2222 root@<server-host>` or use the SSH
+config alias below.
+
+An SSH config alias works too:
+
+```text
+Host herdr-server
+  HostName <server-host>
+  Port 2222
+  User root
+  IdentityFile ~/.ssh/id_ed25519
+```
+
+```shell
+herdr machine add herdr-server --label herdr-server
+herdr machine status
+herdr --machine herdr-server workspace list
+```
+
+The container keeps running with `--restart unless-stopped`. The entrypoint
+starts the Herdr server detached and leaves `sshd` in the foreground, so Herdr
+setup that restarts the server does not tear down the container. Because the
+server owns its own process group, it also survives SSH disconnects.
+
+Useful lifecycle commands:
+
+```shell
+./scripts/herdr-machine.sh status
+./scripts/herdr-machine.sh logs
+./scripts/herdr-machine.sh shell
+./scripts/herdr-machine.sh stop
+```
+
+Every command accepts `--name NAME` when the container was started with a
+non-default name.
+
+`--fresh` deletes the state volumes as well. Use it after rebuilding the image
+when you need the newly baked Herdr plugins instead of the copies in the old
+`/opt/herdr` volume:
+
+```shell
+./scripts/herdr-machine.sh stop --fresh
+./scripts/herdr-machine.sh start
+```
+
+Other start options:
+
+- `--bind 127.0.0.1` restricts the published SSH port to the local host.
+- `--hostname NAME` sets the container hostname (defaults to the host's hostname).
+- `--no-state` runs without a `/opt/herdr` volume.
+- `--no-agent-volumes` skips the `coding-agent()` settings volumes.
+- `--docker-socket` mounts `/var/run/docker.sock` so agents can use Docker.
+- `--build` rebuilds the image with `INSTALL_SSHD=true` before starting.
+- `--replace` replaces an existing container with the same name.
+
+The container permits `root` login with public keys only; password and
+keyboard-interactive authentication are disabled. Publish the port only on a
+trusted network, firewall, VPN, or Tailscale interface.
 
 ## Start Neovim directly
 

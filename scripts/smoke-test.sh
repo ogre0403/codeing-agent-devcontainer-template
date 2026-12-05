@@ -47,6 +47,7 @@ INSTALL_CODEGRAPH="$(flag_value INSTALL_CODEGRAPH)"
 INSTALL_CODEGPT="$(flag_value INSTALL_CODEGPT)"
 INSTALL_TREESITTER_TOOLCHAIN="$(flag_value INSTALL_TREESITTER_TOOLCHAIN)"
 INSTALL_CHROMIUM="$(flag_value INSTALL_CHROMIUM)"
+INSTALL_SSHD="$(flag_value INSTALL_SSHD)"
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "smoke-test: image not found: ${IMAGE}" >&2
@@ -69,6 +70,7 @@ docker run --rm -i \
   -e INSTALL_CODEGPT="$INSTALL_CODEGPT" \
   -e INSTALL_TREESITTER_TOOLCHAIN="$INSTALL_TREESITTER_TOOLCHAIN" \
   -e INSTALL_CHROMIUM="$INSTALL_CHROMIUM" \
+  -e INSTALL_SSHD="$INSTALL_SSHD" \
   "$IMAGE" -s <<'SMOKE'
 set -euo pipefail
 
@@ -185,13 +187,19 @@ else
   fi
 fi
 
+if [ "$INSTALL_SSHD" = "true" ]; then
+  require_command sshd
+else
+  command -v sshd >/dev/null 2>&1 && fail "sshd is present without INSTALL_SSHD=true"
+fi
+
 for cache_dir in /root/.npm /root/.cache/pip; do
   if [ -e "$cache_dir" ] && [ -n "$(find "$cache_dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
     fail "package cache is not empty: ${cache_dir}"
   fi
 done
 
-for entrypoint in /usr/local/bin/agent-entrypoint /usr/local/bin/herdr-entrypoint /usr/local/bin/nvim-entrypoint; do
+for entrypoint in /usr/local/bin/agent-entrypoint /usr/local/bin/herdr-entrypoint /usr/local/bin/herdr-remote-entrypoint /usr/local/bin/nvim-entrypoint; do
   [ -x "$entrypoint" ] || fail "entrypoint is not executable: ${entrypoint}"
 done
 

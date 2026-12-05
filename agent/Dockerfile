@@ -62,6 +62,7 @@ ARG INSTALL_CODEGRAPH
 ARG INSTALL_CODEGPT
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
+ARG INSTALL_SSHD
 
 # ---------------------------------------------------------------------------
 # Build stage: Git
@@ -406,6 +407,7 @@ ARG INSTALL_CODEGRAPH
 ARG INSTALL_CODEGPT
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
+ARG INSTALL_SSHD
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -437,7 +439,8 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
     "${INSTALL_CODEGPT:?INSTALL_CODEGPT is required}" \
     "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}" \
-    "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}"
+    "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}" \
+    "${INSTALL_SSHD:?INSTALL_SSHD is required}"
 
 # Use a mirror for Debian package repositories.
 RUN sed -i.bak 's|^URIs: http://deb\.debian\.org/debian$|URIs: http://free.nchc.org.tw/debian|' /etc/apt/sources.list.d/*.sources
@@ -469,6 +472,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         zsh && \
     if [ "${INSTALL_TREESITTER_TOOLCHAIN}" = "true" ]; then \
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev; \
+    fi && \
+    if [ "${INSTALL_SSHD}" = "true" ]; then \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server; \
+        rm -f /etc/ssh/ssh_host_*; \
     fi
 
 # Git compiled, stripped, and reduced in the builder stage.
@@ -712,6 +719,7 @@ COPY config/herdr/file-viewer.toml /opt/herdr/plugins/config/herdr-file-viewer/c
 
 COPY --chmod=0755 agent/entrypoint.sh /usr/local/bin/agent-entrypoint
 COPY --chmod=0755 agent/herdr-entrypoint.sh /usr/local/bin/herdr-entrypoint
+COPY --chmod=0755 agent/herdr-remote-entrypoint.sh /usr/local/bin/herdr-remote-entrypoint
 COPY --chmod=0755 agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
 COPY --chmod=0755 agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY --chmod=0644 agent/lib/common.sh /usr/local/lib/coding-agent/common.sh

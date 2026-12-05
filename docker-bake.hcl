@@ -227,6 +227,10 @@ variable "INSTALL_CHROMIUM" {
   default = "false"
 }
 
+variable "INSTALL_SSHD" {
+  default = "false"
+}
+
 # 3.0 GiB, uncompressed, amd64. scripts/check-image-size.sh reads this value.
 variable "IMAGE_SIZE_LIMIT_BYTES" {
   default = "3221225472"
@@ -299,5 +303,6 @@ target "coding-agent" {
     INSTALL_CODEGPT                  = INSTALL_CODEGPT
     INSTALL_TREESITTER_TOOLCHAIN     = INSTALL_TREESITTER_TOOLCHAIN
     INSTALL_CHROMIUM                 = INSTALL_CHROMIUM
+    INSTALL_SSHD                     = INSTALL_SSHD
   }
 }
