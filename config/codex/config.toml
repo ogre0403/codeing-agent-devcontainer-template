@@ -1,3 +1,6 @@
+model_provider = "azure"
+
+
 [model_providers.azure]
 name = "Azure OpenAI"
 base_url = "https://Jimmy-PoC-2.services.ai.azure.com/openai/v1"
