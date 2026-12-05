@@ -1,0 +1,23 @@
+git:
+    diff_unified: 3
+    exclude_list: ""
+    template_file: ""
+    template_string: ""
+openai:
+    api_key: ""
+    api_key_helper: printenv AZURE_OPENAI_API_KEY
+    api_version: ""
+    base_url: https://jimmy-poc-2.openai.azure.com/
+    headers: ""
+    max_tokens: 300
+    model: gpt-4o
+    org_id: ""
+    provider: azure
+    proxy: ""
+    skip_verify: false
+    socks: ""
+    temperature: "1"
+    timeout: 30s
+output:
+    file: ""
+    lang: en

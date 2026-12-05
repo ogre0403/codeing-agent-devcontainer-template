@@ -42,6 +42,7 @@ ARG OPENCODE_PLUGIN_COPILOT_USAGE_VERSION
 ARG CODEX_RELEASE
 ARG RTK_VERSION
 ARG CODEGRAPH_VERSION
+ARG CODEGPT_VERSION
 ARG KICKSTART_NVIM_REF
 ARG OPENSTACKCLIENT_REF
 ARG INSTALL_GO
@@ -58,6 +59,7 @@ ARG INSTALL_CODEX
 ARG INSTALL_HERDR
 ARG INSTALL_RTK
 ARG INSTALL_CODEGRAPH
+ARG INSTALL_CODEGPT
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
 
@@ -97,6 +99,7 @@ ARG OPENCODE_PLUGIN_COPILOT_USAGE_VERSION
 ARG CODEX_RELEASE
 ARG RTK_VERSION
 ARG CODEGRAPH_VERSION
+ARG CODEGPT_VERSION
 ARG KICKSTART_NVIM_REF
 ARG OPENSTACKCLIENT_REF
 ARG INSTALL_GO
@@ -113,6 +116,7 @@ ARG INSTALL_CODEX
 ARG INSTALL_HERDR
 ARG INSTALL_RTK
 ARG INSTALL_CODEGRAPH
+ARG INSTALL_CODEGPT
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
 
@@ -148,6 +152,7 @@ RUN : "${GIT_VERSION:?GIT_VERSION is required; use docker buildx bake -f docker-
     "${CODEX_RELEASE:?CODEX_RELEASE is required}" \
     "${RTK_VERSION:?RTK_VERSION is required}" \
     "${CODEGRAPH_VERSION:?CODEGRAPH_VERSION is required}" \
+    "${CODEGPT_VERSION:?CODEGPT_VERSION is required}" \
     "${KICKSTART_NVIM_REF:?KICKSTART_NVIM_REF is required}" \
     "${OPENSTACKCLIENT_REF:?OPENSTACKCLIENT_REF is required}" \
     "${INSTALL_GO:?INSTALL_GO is required}" \
@@ -164,6 +169,7 @@ RUN : "${GIT_VERSION:?GIT_VERSION is required; use docker buildx bake -f docker-
     "${INSTALL_HERDR:?INSTALL_HERDR is required}" \
     "${INSTALL_RTK:?INSTALL_RTK is required}" \
     "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
+    "${INSTALL_CODEGPT:?INSTALL_CODEGPT is required}" \
     "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}" \
     "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}"
 
@@ -385,6 +391,7 @@ ARG OPENCODE_PLUGIN_COPILOT_USAGE_VERSION
 ARG CODEX_RELEASE
 ARG RTK_VERSION
 ARG CODEGRAPH_VERSION
+ARG CODEGPT_VERSION
 ARG KICKSTART_NVIM_REF
 ARG OPENSTACKCLIENT_REF
 ARG INSTALL_GO
@@ -396,6 +403,7 @@ ARG INSTALL_CODEX
 ARG INSTALL_HERDR
 ARG INSTALL_RTK
 ARG INSTALL_CODEGRAPH
+ARG INSTALL_CODEGPT
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
 
@@ -415,6 +423,7 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${CODEX_RELEASE:?CODEX_RELEASE is required}" \
     "${RTK_VERSION:?RTK_VERSION is required}" \
     "${CODEGRAPH_VERSION:?CODEGRAPH_VERSION is required}" \
+    "${CODEGPT_VERSION:?CODEGPT_VERSION is required}" \
     "${KICKSTART_NVIM_REF:?KICKSTART_NVIM_REF is required}" \
     "${OPENSTACKCLIENT_REF:?OPENSTACKCLIENT_REF is required}" \
     "${INSTALL_GO:?INSTALL_GO is required}" \
@@ -426,6 +435,7 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${INSTALL_HERDR:?INSTALL_HERDR is required}" \
     "${INSTALL_RTK:?INSTALL_RTK is required}" \
     "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
+    "${INSTALL_CODEGPT:?INSTALL_CODEGPT is required}" \
     "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}" \
     "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}"
 
@@ -673,6 +683,19 @@ RUN if [ "${INSTALL_CODEGRAPH}" = "true" ]; then \
         curl -fsSL "https://raw.githubusercontent.com/colbymchenry/codegraph/${CODEGRAPH_VERSION}/install.sh" | CODEGRAPH_VERSION="${CODEGRAPH_VERSION}" CODEGRAPH_BIN_DIR=/usr/local/bin sh; \
     fi
 
+RUN if [ "${INSTALL_CODEGPT}" = "true" ]; then \
+        case "${TARGETARCH}" in \
+            amd64) codegpt_arch=amd64 ;; \
+            arm64) codegpt_arch=arm64 ;; \
+            *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+        esac; \
+        curl -fsSL "https://github.com/appleboy/CodeGPT/releases/download/v${CODEGPT_VERSION}/CodeGPT-${CODEGPT_VERSION}-linux-${codegpt_arch}" \
+            -o /usr/local/bin/codegpt; \
+        chmod 0755 /usr/local/bin/codegpt; \
+        strip /usr/local/bin/codegpt 2>/dev/null || true; \
+        codegpt version >/dev/null; \
+    fi
+
 # Install Herdr and all plugins from the builder stage; runtime never installs
 # or compiles them. The optional switch only removes the copied artifacts.
 COPY --from=herdr-plugins-builder /usr/local/bin/herdr /usr/local/bin/herdr
@@ -694,9 +717,17 @@ COPY --chmod=0755 agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY --chmod=0644 agent/lib/common.sh /usr/local/lib/coding-agent/common.sh
 COPY --chmod=0755 agent/git-askpass.sh /usr/local/bin/git-askpass
 COPY config/opencode/opencode.json /opt/opencode/opencode.json
+COPY --chmod=0600 config/codegpt/codegpt.yaml /opt/codegpt/codegpt.yaml
+
+# CodeGPT ignores XDG_CONFIG_HOME, so point every invocation at the managed
+# config through the `codegpt` shell alias instead of duplicating the file.
+RUN if [ "${INSTALL_CODEGPT}" != "true" ]; then \
+        rm -rf /opt/codegpt; \
+    fi
 
 ENV PATH="/root/.local/bin:${PATH}" \
     HERDR_CONFIG_PATH="/opt/herdr/config.toml" \
+    XDG_CONFIG_HOME="/opt" \
     LANG="C.UTF-8" \
     LANGUAGE="C.UTF-8" \
     LC_CTYPE="C.UTF-8" \
@@ -717,6 +748,9 @@ RUN tool_path="/root/.local/bin"; \
         if [ "${INSTALL_OPENCODE}" = "true" ]; then \
             printf '%s\n' "alias opencode='XDG_CONFIG_HOME=/opt opencode'" >> "$profile"; \
             printf '%s\n' "alias oc='XDG_CONFIG_HOME=/opt opencode --auto'" >> "$profile"; \
+        fi; \
+        if [ "${INSTALL_CODEGPT}" = "true" ]; then \
+            printf '%s\n' "alias codegpt='codegpt --config /opt/codegpt/codegpt.yaml'" >> "$profile"; \
         fi; \
         if [ "${INSTALL_PYTHON}" = "true" ]; then \
             printf '%s\n' "alias os='openstack'" >> "$profile"; \

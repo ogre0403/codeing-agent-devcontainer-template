@@ -126,6 +126,7 @@ Defaults preserve the previous feature set. Override them with `--var` or
 | `INSTALL_HERDR` | `true` | Copy Herdr and its four bundled plugins from the builder stage. |
 | `INSTALL_RTK` | `true` | Install the pinned RTK release. |
 | `INSTALL_CODEGRAPH` | `true` | Install the pinned CodeGraph release. |
+| `INSTALL_CODEGPT` | `true` | Install the pinned CodeGPT release and its config at `/opt/codegpt/codegpt.yaml`. |
 | `INSTALL_OPENSPEC` | `true` | Install the pinned OpenSpec npm package. |
 | `INSTALL_OFFICECLI` | `true` | Install the pinned OfficeCLI npm package. |
 | `INSTALL_YARN` | `true` | Install the pinned Yarn npm package. |

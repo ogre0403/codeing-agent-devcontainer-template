@@ -146,6 +146,10 @@ variable "CODEGRAPH_VERSION" {
   default = "v1.6.7"
 }
 
+variable "CODEGPT_VERSION" {
+  default = "1.8.0"
+}
+
 variable "KICKSTART_NVIM_REF" {
   default = "2c341b84485bb2a96913ce6a9ec8bf4c186d9f5e"
 }
@@ -211,6 +215,10 @@ variable "INSTALL_CODEGRAPH" {
   default = "true"
 }
 
+variable "INSTALL_CODEGPT" {
+  default = "true"
+}
+
 variable "INSTALL_TREESITTER_TOOLCHAIN" {
   default = "false"
 }
@@ -271,6 +279,7 @@ target "coding-agent" {
     CODEX_RELEASE                    = CODEX_RELEASE
     RTK_VERSION                      = RTK_VERSION
     CODEGRAPH_VERSION                = CODEGRAPH_VERSION
+    CODEGPT_VERSION                  = CODEGPT_VERSION
     KICKSTART_NVIM_REF               = KICKSTART_NVIM_REF
     OPENSTACKCLIENT_REF              = OPENSTACKCLIENT_REF
     INSTALL_GO                       = INSTALL_GO
@@ -287,6 +296,7 @@ target "coding-agent" {
     INSTALL_HERDR                    = INSTALL_HERDR
     INSTALL_RTK                      = INSTALL_RTK
     INSTALL_CODEGRAPH                = INSTALL_CODEGRAPH
+    INSTALL_CODEGPT                  = INSTALL_CODEGPT
     INSTALL_TREESITTER_TOOLCHAIN     = INSTALL_TREESITTER_TOOLCHAIN
     INSTALL_CHROMIUM                 = INSTALL_CHROMIUM
   }

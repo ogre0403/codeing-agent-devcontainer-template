@@ -44,6 +44,7 @@ INSTALL_CODEX="$(flag_value INSTALL_CODEX)"
 INSTALL_HERDR="$(flag_value INSTALL_HERDR)"
 INSTALL_RTK="$(flag_value INSTALL_RTK)"
 INSTALL_CODEGRAPH="$(flag_value INSTALL_CODEGRAPH)"
+INSTALL_CODEGPT="$(flag_value INSTALL_CODEGPT)"
 INSTALL_TREESITTER_TOOLCHAIN="$(flag_value INSTALL_TREESITTER_TOOLCHAIN)"
 INSTALL_CHROMIUM="$(flag_value INSTALL_CHROMIUM)"
 
@@ -65,6 +66,7 @@ docker run --rm -i \
   -e INSTALL_HERDR="$INSTALL_HERDR" \
   -e INSTALL_RTK="$INSTALL_RTK" \
   -e INSTALL_CODEGRAPH="$INSTALL_CODEGRAPH" \
+  -e INSTALL_CODEGPT="$INSTALL_CODEGPT" \
   -e INSTALL_TREESITTER_TOOLCHAIN="$INSTALL_TREESITTER_TOOLCHAIN" \
   -e INSTALL_CHROMIUM="$INSTALL_CHROMIUM" \
   "$IMAGE" -s <<'SMOKE'
@@ -140,6 +142,13 @@ fi
 
 if [ "$INSTALL_CODEGRAPH" = "true" ]; then
   require_version codegraph --version
+fi
+
+if [ "$INSTALL_CODEGPT" = "true" ]; then
+  [ -f /opt/codegpt/codegpt.yaml ] || fail "missing CodeGPT config: /opt/codegpt/codegpt.yaml"
+  require_version codegpt --config /opt/codegpt/codegpt.yaml version
+  grep -qF "alias codegpt='codegpt --config /opt/codegpt/codegpt.yaml'" /root/.zshrc \
+    || fail "missing codegpt alias in /root/.zshrc"
 fi
 
 if [ "$INSTALL_GO" = "true" ]; then
