@@ -14,6 +14,7 @@ common_init() {
     ln -sfn /root/.agents/skills /root/.claude/skills
 
     configure_git_identity
+    configure_git_credentials
     initialize_rtk
 }
 
@@ -23,6 +24,15 @@ configure_git_identity() {
     fi
     if [ -n "${GIT_USER_EMAIL:-}" ]; then
         git config --global user.email "${GIT_USER_EMAIL}"
+    fi
+}
+
+configure_git_credentials() {
+    # Only take over credential prompting when a token is actually provided;
+    # otherwise leave the user's existing Git configuration untouched.
+    if [ -n "${GIT_TOKEN:-}" ]; then
+        export GIT_ASKPASS=/usr/local/bin/git-askpass
+        export GIT_TERMINAL_PROMPT=0
     fi
 }
 

@@ -111,6 +111,10 @@ coding-agent() {
     -e AZURE_COGNITIVE_SERVICES_RESOURCE_NAME \
     -e NCHC_VERTEX_KEY \
     -e HOST_PROJECT_PATH="$PWD" \
+    -e GIT_USER_NAME \
+    -e GIT_USER_EMAIL \
+    -e GIT_ACCOUNT \
+    -e GIT_TOKEN \
     codeing-agent-devcontainer:standalone || return
 
   if (( ${#networks} > 1 )); then

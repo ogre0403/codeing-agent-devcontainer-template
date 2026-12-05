@@ -163,7 +163,7 @@ compilation is required:
 make build-coding-agent BAKE_ARGS="--var INSTALL_TREESITTER_TOOLCHAIN=true"
 ```
 
-### Git identity
+### Git identity and HTTPS credentials
 
 Git identity is no longer a build argument and is not written into image
 history. Set it when starting the container:
@@ -172,12 +172,31 @@ history. Set it when starting the container:
 docker run --rm -it \
   -e GIT_USER_NAME="Your Name" \
   -e GIT_USER_EMAIL="you@example.com" \
+  -e GIT_ACCOUNT="your-account" \
+  -e GIT_TOKEN="your-personal-access-token" \
   ... \
   codeing-agent-devcontainer:standalone
 ```
 
 The shared entrypoint applies only the variables that are provided. Static
 pager and alias settings live in the image; the identity stays a runtime value.
+
+For HTTPS remotes, export `GIT_ACCOUNT` and `GIT_TOKEN` on the host and let
+`coding-agent()` forward them into the container:
+
+```shell
+export GIT_ACCOUNT="your-account"
+export GIT_TOKEN="your-personal-access-token"
+
+coding-agent
+```
+
+When `GIT_TOKEN` is set, the shared entrypoint exports
+`GIT_ASKPASS=/usr/local/bin/git-askpass` and `GIT_TERMINAL_PROMPT=0`. Git then
+answers its username and password prompts from the environment, so credentials
+are never placed in a remote URL, on a command line, or in the image. Without
+`GIT_TOKEN`, the helper is not enabled and existing Git configuration is left
+untouched.
 
 ```shell
 docker run --rm -it \

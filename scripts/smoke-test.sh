@@ -186,5 +186,11 @@ for entrypoint in /usr/local/bin/agent-entrypoint /usr/local/bin/herdr-entrypoin
   [ -x "$entrypoint" ] || fail "entrypoint is not executable: ${entrypoint}"
 done
 
+[ -x /usr/local/bin/git-askpass ] || fail "git-askpass is not executable"
+askpass_username="$(GIT_ACCOUNT=smoke-user GIT_TOKEN=smoke-token /usr/local/bin/git-askpass "Username for 'https://example.com': ")"
+askpass_password="$(GIT_ACCOUNT=smoke-user GIT_TOKEN=smoke-token /usr/local/bin/git-askpass "Password for 'https://smoke-user@example.com': ")"
+[ "$askpass_username" = "smoke-user" ] || fail "git-askpass returned an unexpected username: ${askpass_username}"
+[ "$askpass_password" = "smoke-token" ] || fail "git-askpass returned an unexpected password"
+
 echo "smoke-test: OK"
 SMOKE
