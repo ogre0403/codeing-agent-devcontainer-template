@@ -39,6 +39,26 @@
         }
     },
    "providers": {
+    "airap": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "name": "NCHC TAIWAN AI RAP",
+      "settings": {
+        "baseURL": "https://portal.genai.nchc.org.tw/api/v1",
+        "apiKey": "{env:NCHC_RAP_KEY}"
+      },
+      "headers": {
+        "x-api-key": "{env:NCHC_RAP_KEY}"
+      },
+      "models": {
+        "Muse-Spark-Open-816B-A42B": {
+          "name": "Muse-Spark-Open-816B-A42B",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          }
+        }
+      }
+    },
     "vertex-api-key": {
       "package": "aisdk:@ai-sdk/google",
       "name": "NCHC_Google_Vertex",

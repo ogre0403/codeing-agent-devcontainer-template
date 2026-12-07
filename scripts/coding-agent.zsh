@@ -103,6 +103,7 @@ coding-agent() {
     -v opencode_config:/root/.config/opencode \
     -v "$PWD":/workspaces/"$dir_name" \
     "${workspace_mounts[@]}" \
+    --mount "type=bind,source=$HOME/.ssh/,target=/root/.ssh,readonly=true" \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -w /workspaces/"$dir_name" \
     -e WORKSPACE_FOLDER=/workspaces/"$dir_name" \
@@ -110,6 +111,7 @@ coding-agent() {
     -e AZURE_OPENAI_API_KEY \
     -e AZURE_COGNITIVE_SERVICES_RESOURCE_NAME \
     -e NCHC_VERTEX_KEY \
+    -e NCHC_RAP_KEY \
     -e HOST_PROJECT_PATH="$PWD" \
     -e GIT_USER_NAME \
     -e GIT_USER_EMAIL \
