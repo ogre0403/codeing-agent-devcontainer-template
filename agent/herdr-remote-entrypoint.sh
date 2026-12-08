@@ -9,9 +9,13 @@
 
 set -eu
 
+# Remote machine always runs as root (needs to manage /etc/ssh host keys and
+# run sshd as PID 1). Do not drop to host user even if requested.
+unset CODING_AGENT_AS_HOST_USER
+
 # shellcheck source=lib/common.sh
 . /usr/local/lib/coding-agent/common.sh
-common_init
+common_init "$@"
 
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/opt}"
 export HERDR_CONFIG_PATH="${HERDR_CONFIG_PATH:-/opt/herdr/config.toml}"
@@ -34,24 +38,8 @@ if ! command -v /usr/local/bin/herdr >/dev/null 2>&1; then
     exit 1
 fi
 
-# A volume-mounted wrapper at /root/.local/bin/herdr (created by `rtk init`)
-# unconditionally overwrites XDG_CONFIG_HOME/HERDR_CONFIG_PATH, breaking the
-# /opt/herdr socket contract.  Patch it to be conditional if it exists.
-if [ -f /root/.local/bin/herdr ]; then
-    # Only rewrite if it contains the unconditional pattern
-    if grep -q 'export XDG_CONFIG_HOME="$HOME/.config"' /root/.local/bin/herdr 2>/dev/null; then
-        cat > /root/.local/bin/herdr <<'WRAPPER_EOF'
-#!/bin/sh
-export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-export HERDR_CONFIG_PATH="${HERDR_CONFIG_PATH:-$HOME/.config/herdr/config.toml}"
-if [ -n "${HERDR_SOCKET_PATH:-}" ]; then
-    export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-$HOME/.config/herdr/herdr.sock}"
-fi
-exec /usr/local/bin/herdr "$@"
-WRAPPER_EOF
-        chmod 0755 /root/.local/bin/herdr
-    fi
-fi
+# Wrapper patch is now handled in common.sh (patch_herdr_wrapper) for both
+# /root and $HOME locations.
 
 # --- sshd -----------------------------------------------------------------
 mkdir -p /run/sshd
@@ -59,29 +47,42 @@ mkdir -p /run/sshd
 # ships without host keys so each deployment generates unique ones.
 ssh-keygen -A >/dev/null 2>&1
 
-mkdir -p /root/.ssh
-chmod 700 /root/.ssh
+_ssh_home="${HOME:-/root}"
+mkdir -p "$_ssh_home/.ssh"
+chmod 700 "$_ssh_home/.ssh"
+# Keep /root/.ssh in sync for backward compatibility when HOME is different.
+if [ "$_ssh_home" != "/root" ]; then
+    mkdir -p /root/.ssh
+    chmod 700 /root/.ssh 2>/dev/null || true
+fi
 
 if [ -n "${SSH_AUTHORIZED_KEYS:-}" ]; then
-    printf '%s\n' "$SSH_AUTHORIZED_KEYS" > /root/.ssh/authorized_keys
-elif [ ! -f /root/.ssh/authorized_keys ]; then
+    printf '%s\n' "$SSH_AUTHORIZED_KEYS" > "$_ssh_home/.ssh/authorized_keys"
+    if [ "$_ssh_home" != "/root" ]; then
+        cp -a "$_ssh_home/.ssh/authorized_keys" /root/.ssh/authorized_keys 2>/dev/null || true
+    fi
+elif [ ! -f "$_ssh_home/.ssh/authorized_keys" ]; then
     # Also accept a read-only bind mount of the host's ~/.ssh directory.
     if [ -f /host-ssh/authorized_keys ]; then
-        cat /host-ssh/authorized_keys > /root/.ssh/authorized_keys
+        cat /host-ssh/authorized_keys > "$_ssh_home/.ssh/authorized_keys"
     else
         for key in /host-ssh/*.pub; do
             [ -f "$key" ] || continue
-            cat "$key" >> /root/.ssh/authorized_keys
+            cat "$key" >> "$_ssh_home/.ssh/authorized_keys"
         done
+    fi
+    if [ "$_ssh_home" != "/root" ] && [ -f "$_ssh_home/.ssh/authorized_keys" ]; then
+        cp -a "$_ssh_home/.ssh/authorized_keys" /root/.ssh/authorized_keys 2>/dev/null || true
     fi
 fi
 
-if [ ! -s /root/.ssh/authorized_keys ]; then
+if [ ! -s "$_ssh_home/.ssh/authorized_keys" ] && [ ! -s /root/.ssh/authorized_keys ]; then
     echo "herdr-remote-entrypoint: no SSH authorized keys configured." >&2
     echo "Set SSH_AUTHORIZED_KEYS, mount /root/.ssh/authorized_keys, or mount" >&2
     echo "the host's public keys under /host-ssh." >&2
     exit 1
 fi
+chmod 600 "$_ssh_home/.ssh/authorized_keys" 2>/dev/null || true
 chmod 600 /root/.ssh/authorized_keys 2>/dev/null || true
 
 # Debian's sshd_config includes sshd_config.d first, so these values win over
@@ -107,6 +108,8 @@ EOF
 # the container or the SSH connection it is using.
 if [ -d "${WORKSPACE_FOLDER:-}" ]; then
     cd "$WORKSPACE_FOLDER"
+elif [ -d "$_ssh_home" ]; then
+    cd "$_ssh_home"
 else
     cd /root
 fi

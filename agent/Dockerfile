@@ -297,10 +297,12 @@ RUN case "${TARGETARCH}" in \
     rm -f /tmp/herdr
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    install -d -m 0777 /opt/herdr && umask 000 && \
     XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_OPENSPEC_REF}" optioni/herdr-openspec -y && \
     XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_FILE_VIEWER_REF}" smarzban/herdr-file-viewer -y && \
     XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_LAST_REF}" lmilojevicc/herdr-last -y && \
-    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_PANE_ID_REF}" imtim/herdr-pane-id -y
+    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_PANE_ID_REF}" imtim/herdr-pane-id -y && \
+    chmod -R a+rX /opt/herdr 2>/dev/null || true
 
 # Verify expected plugins exist, then strip and prune checkouts.
 RUN XDG_CONFIG_HOME=/opt herdr plugin list && \
@@ -455,6 +457,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         bubblewrap \
         ca-certificates \
         curl \
+        gosu \
         less \
         libcurl4t64 \
         libexpat1 \
@@ -560,6 +563,7 @@ RUN if [ "${INSTALL_NEOVIM}" = "true" ]; then \
 
 # Install the language servers used by the checked-in Neovim config.
 RUN if [ "${INSTALL_NEOVIM}" = "true" ]; then \
+        install -d -m 0777 /opt/nvim-data /opt/nvim-state && umask 000 && \
         XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall lua-language-server stylua' +qall; \
         XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall bash-language-server shfmt' +qall; \
         XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall yaml-language-server' +qall; \
@@ -575,6 +579,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         if [ "${INSTALL_TREESITTER_TOOLCHAIN}" != "true" ]; then \
             apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev; \
         fi; \
+        install -d -m 0777 /opt/nvim-data /opt/nvim-state && umask 000 && \
         XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless \
             "+lua local ok, ts = pcall(require, 'nvim-treesitter'); if not ok then error('nvim-treesitter is unavailable') end; local task = ts.install({ 'bash', 'c', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'vim', 'vimdoc', 'python', 'javascript', 'typescript', 'tsx', 'go', 'rust', 'json', 'yaml', 'toml', 'hcl', 'terraform', 'dockerfile', 'make', 'zsh', 'gitignore', 'gitcommit', 'css', 'sql' }); task:wait(600000)" \
             +qall; \
@@ -648,7 +653,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 python3-pip python3-venv && \
         python3 -m venv /root/.venv && \
         /root/.venv/bin/pip install "git+https://opendev.org/openstack/python-openstackclient@${OPENSTACKCLIENT_REF}" && \
-        ln -sfn /root/.venv/bin/openstack /usr/local/bin/openstack; \
+        cp /root/.venv/bin/openstack /usr/local/bin/openstack 2>/dev/null || ln -sfn /root/.venv/bin/openstack /usr/local/bin/openstack; \
+        chmod 0755 /usr/local/bin/openstack 2>/dev/null || true; \
     fi
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -678,7 +684,8 @@ RUN if [ "${INSTALL_CODEX}" = "true" ]; then \
 
 RUN if [ "${INSTALL_OPENCODE}" = "true" ]; then \
         curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path --version "${OPENCODE_VERSION}"; \
-        ln -sfn /root/.opencode/bin/opencode /usr/local/bin/opencode; \
+        cp /root/.opencode/bin/opencode /usr/local/bin/opencode 2>/dev/null || ln -sfn /root/.opencode/bin/opencode /usr/local/bin/opencode; \
+        chmod 0755 /usr/local/bin/opencode 2>/dev/null || true; \
     fi
 
 RUN if [ "${INSTALL_RTK}" = "true" ]; then \
@@ -723,15 +730,35 @@ COPY --chmod=0755 agent/herdr-remote-entrypoint.sh /usr/local/bin/herdr-remote-e
 COPY --chmod=0755 agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
 COPY --chmod=0755 agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY --chmod=0644 agent/lib/common.sh /usr/local/lib/coding-agent/common.sh
+RUN chmod 0755 /usr/local/lib/coding-agent && chmod 0644 /usr/local/lib/coding-agent/common.sh
+# Comprehensive permission fix: nvim/herdr/opencode/codegpt need write/read for host_user.
+# nvim-data/nvim 76M (mason) is writable; site/parser 135M stays read-only for build speed.
+RUN chmod 0777 /opt/nvim-data 2>/dev/null || true && \
+    chmod -R 0777 /opt/nvim-state 2>/dev/null || true && \
+    chmod -R 0777 /opt/nvim-data/nvim 2>/dev/null || true && \
+    chmod -R 0777 /opt/nvim 2>/dev/null || true && \
+    chmod -R 0777 /opt/herdr 2>/dev/null || true && \
+    chmod -R 0777 /opt/codex 2>/dev/null || true && \
+    chmod -R a+rX /opt/nvim-data 2>/dev/null || true && \
+    chmod 0755 /usr/local/bin/opencode /usr/local/bin/openstack 2>/dev/null || true
 COPY --chmod=0755 agent/git-askpass.sh /usr/local/bin/git-askpass
 COPY config/opencode/opencode.json /opt/opencode/opencode.json
-COPY --chmod=0600 config/codegpt/codegpt.yaml /opt/codegpt/codegpt.yaml
+COPY --chmod=0644 config/codegpt/codegpt.yaml /opt/codegpt/codegpt.yaml
+RUN chmod 0777 /opt/opencode 2>/dev/null || true && \
+    chmod 0755 /opt/codegpt 2>/dev/null || true && \
+    chmod 0644 /opt/opencode/opencode.json 2>/dev/null || true && \
+    chmod 0644 /opt/codegpt/codegpt.yaml 2>/dev/null || true
 
 # CodeGPT ignores XDG_CONFIG_HOME, so point every invocation at the managed
 # config through the `codegpt` shell alias instead of duplicating the file.
 RUN if [ "${INSTALL_CODEGPT}" != "true" ]; then \
         rm -rf /opt/codegpt; \
     fi
+# Ensure all /opt configs are readable/writable for host_user (opencode needs write)
+RUN chmod -R 0777 /opt/opencode 2>/dev/null || true && \
+    chmod -R a+rX /opt/codegpt /opt/nvim 2>/dev/null || true && \
+    chmod 0755 /opt/codegpt 2>/dev/null || true && \
+    chmod 0644 /opt/codegpt/codegpt.yaml 2>/dev/null || true
 
 ENV PATH="/root/.local/bin:${PATH}" \
     HERDR_CONFIG_PATH="/opt/herdr/config.toml" \

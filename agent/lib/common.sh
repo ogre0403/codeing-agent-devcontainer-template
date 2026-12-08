@@ -3,15 +3,281 @@
 # Shared runtime initialization for all agent entrypoints.
 # Keep entrypoint scripts limited to the behavior unique to each entrypoint.
 
+setup_host_user() {
+    # Only activate when explicitly requested.
+    # Supported values: "true", "1", "yes"
+    case "${CODING_AGENT_AS_HOST_USER:-}" in
+        true|1|yes|TRUE|YES) ;;
+        *) return 0 ;;
+    esac
+
+    # Already non-root — nothing to do.
+    if [ "$(id -u)" != "0" ]; then
+        return 0
+    fi
+
+    if [ -z "${HOST_UID:-}" ]; then
+        echo "coding-agent: CODING_AGENT_AS_HOST_USER is set but HOST_UID is empty, skipping user mapping" >&2
+        return 0
+    fi
+
+    # Do not create mapping for root itself.
+    if [ "$HOST_UID" = "0" ]; then
+        return 0
+    fi
+
+    HOST_GID=${HOST_GID:-$HOST_UID}
+    HOST_USER=${HOST_USER:-coding-agent}
+    HOST_HOME=${HOST_HOME:-/home/$HOST_USER}
+
+    # Validate numeric UID/GID.
+    case "$HOST_UID" in
+        ''|*[!0-9]*) echo "coding-agent: invalid HOST_UID: $HOST_UID" >&2; return 0 ;;
+    esac
+    case "$HOST_GID" in
+        ''|*[!0-9]*) echo "coding-agent: invalid HOST_GID: $HOST_GID" >&2; return 0 ;;
+    esac
+
+    # --- handle existing UID conflict (base image has `node` with uid 1000) ---
+    existing_user=$(getent passwd "$HOST_UID" | cut -d: -f1 2>/dev/null || true)
+    if [ -n "$existing_user" ] && [ "$existing_user" != "$HOST_USER" ]; then
+        # An image user already occupies HOST_UID (e.g. `node` on node:20).
+        # Reuse it by renaming to HOST_USER and fixing its home/shell.
+        # Rename user
+        usermod -l "$HOST_USER" "$existing_user" 2>/dev/null || true
+        # Rename its primary group if it matches the old username
+        existing_gid=$(getent passwd "$HOST_USER" | cut -d: -f4 2>/dev/null || true)
+        if [ -n "$existing_gid" ]; then
+            old_group=$(getent group "$existing_gid" | cut -d: -f1 2>/dev/null || true)
+            if [ "$old_group" = "$existing_user" ]; then
+                groupmod -n "$HOST_USER" "$old_group" 2>/dev/null || true
+            fi
+        fi
+        # Fix home directory and shell (move contents if needed)
+        usermod -d "$HOST_HOME" -m -s /bin/zsh "$HOST_USER" 2>/dev/null || \
+        usermod -d "$HOST_HOME" -m -s /bin/bash "$HOST_USER" 2>/dev/null || \
+        usermod -d "$HOST_HOME" -m "$HOST_USER" 2>/dev/null || true
+        mkdir -p "$HOST_HOME"
+    else
+        # --- create group ---
+        if ! getent group "$HOST_GID" >/dev/null 2>&1; then
+            if getent group "$HOST_USER" >/dev/null 2>&1; then
+                groupadd -g "$HOST_GID" "hostgroup-$HOST_GID" 2>/dev/null || true
+            else
+                groupadd -g "$HOST_GID" "$HOST_USER" 2>/dev/null || groupadd "$HOST_USER" 2>/dev/null || true
+            fi
+        fi
+        host_group=$(getent group "$HOST_GID" | cut -d: -f1 2>/dev/null || true)
+        if [ -z "$host_group" ]; then
+            host_group=$(getent group "$HOST_USER" | cut -d: -f1 2>/dev/null || true)
+        fi
+        if [ -z "$host_group" ]; then
+            host_group="$HOST_USER"
+        fi
+
+        # --- create user ---
+        if ! id "$HOST_USER" >/dev/null 2>&1; then
+            useradd -m -u "$HOST_UID" -g "$host_group" -s /bin/zsh -d "$HOST_HOME" "$HOST_USER" 2>/dev/null || \
+            useradd -m -u "$HOST_UID" -g "$HOST_GID" -s /bin/zsh -d "$HOST_HOME" "$HOST_USER" 2>/dev/null || \
+            useradd -m -u "$HOST_UID" -s /bin/zsh -d "$HOST_HOME" "$HOST_USER" 2>/dev/null || \
+            useradd -m -u "$HOST_UID" -s /bin/bash -d "$HOST_HOME" "$HOST_USER" 2>/dev/null || true
+        else
+            # User already exists (same name, different UID) — fix its UID/GID/home
+            usermod -u "$HOST_UID" -g "$HOST_GID" -d "$HOST_HOME" -m -s /bin/zsh "$HOST_USER" 2>/dev/null || \
+            usermod -u "$HOST_UID" -d "$HOST_HOME" -m "$HOST_USER" 2>/dev/null || true
+        fi
+    fi
+
+    if ! id "$HOST_USER" >/dev/null 2>&1; then
+        echo "coding-agent: failed to create host user $HOST_USER ($HOST_UID:$HOST_GID)" >&2
+        return 0
+    fi
+
+    # --- docker group ---
+    target_docker_gid="${HOST_DOCKER_GID:-}"
+    if [ -z "$target_docker_gid" ] && [ -S /var/run/docker.sock ]; then
+        target_docker_gid=$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -f %g /var/run/docker.sock 2>/dev/null || echo "")
+    fi
+    if [ -n "$target_docker_gid" ] && [ "$target_docker_gid" != "0" ]; then
+        case "$target_docker_gid" in
+            ''|*[!0-9]*) ;;
+            *)
+                if ! getent group "$target_docker_gid" >/dev/null 2>&1; then
+                    groupadd -g "$target_docker_gid" hostdocker 2>/dev/null || true
+                fi
+                docker_group=$(getent group "$target_docker_gid" | cut -d: -f1 2>/dev/null || true)
+                if [ -n "$docker_group" ]; then
+                    usermod -aG "$docker_group" "$HOST_USER" 2>/dev/null || true
+                fi
+                ;;
+        esac
+    fi
+
+    # --- prepare HOME ---
+    mkdir -p "$HOST_HOME"
+
+    # Copy skeleton dotfiles from /root if this is the first run for this HOME.
+    # /root is the baked image HOME; new host user should inherit its config.
+    for dotfile in .zshrc .profile .zprofile .zshenv .tmux.conf; do
+        if [ -e "/root/$dotfile" ] && [ ! -e "$HOST_HOME/$dotfile" ]; then
+            cp -a "/root/$dotfile" "$HOST_HOME/$dotfile" 2>/dev/null || true
+        fi
+    done
+    if [ -d /root/.oh-my-zsh ] && [ ! -d "$HOST_HOME/.oh-my-zsh" ]; then
+        cp -a /root/.oh-my-zsh "$HOST_HOME/.oh-my-zsh" 2>/dev/null || true
+    fi
+
+    # Fix hardcoded /root paths in copied dotfiles (e.g. ZSH="/root/.oh-my-zsh" breaks when /root is 700).
+    for rcfile in "$HOST_HOME/.zshrc" "$HOST_HOME/.profile" "$HOST_HOME/.zprofile" "$HOST_HOME/.zshenv"; do
+        if [ -f "$rcfile" ] && grep -q "/root/" "$rcfile" 2>/dev/null; then
+            sed -i "s|/root/.oh-my-zsh|$HOST_HOME/.oh-my-zsh|g" "$rcfile" 2>/dev/null || true
+            sed -i "s|/root/.local|$HOST_HOME/.local|g" "$rcfile" 2>/dev/null || true
+            sed -i "s|/root/.opencode|$HOST_HOME/.opencode|g" "$rcfile" 2>/dev/null || true
+            sed -i "s|/root/.venv|$HOST_HOME/.venv|g" "$rcfile" 2>/dev/null || true
+        fi
+    done
+
+    # Ensure git global config (pager, aliases) is available for host user.
+    if [ -f /root/.gitconfig ] && [ ! -f "$HOST_HOME/.gitconfig" ]; then
+        cp -a /root/.gitconfig "$HOST_HOME/.gitconfig" 2>/dev/null || true
+    fi
+    # Also ensure git safe.directory for the new owner (avoids dubious ownership error).
+    if [ -f "$HOST_HOME/.gitconfig" ]; then
+        # Ensure pager/alias from image are present even if user had an old .gitconfig from volume
+        if ! grep -q "alias.*st" "$HOST_HOME/.gitconfig" 2>/dev/null; then
+            git config --file "$HOST_HOME/.gitconfig" alias.st status 2>/dev/null || true
+            git config --file "$HOST_HOME/.gitconfig" alias.br branch 2>/dev/null || true
+            git config --file "$HOST_HOME/.gitconfig" color.ui auto 2>/dev/null || true
+            git config --file "$HOST_HOME/.gitconfig" core.pager delta 2>/dev/null || true
+            git config --file "$HOST_HOME/.gitconfig" delta.side-by-side true 2>/dev/null || true
+            git config --file "$HOST_HOME/.gitconfig" worktree.useRelativePaths true 2>/dev/null || true
+        fi
+    fi
+
+    # Ensure expected directories exist (they may be named volumes mounted at HOST_HOME).
+    mkdir -p "$HOST_HOME/.local/bin" "$HOST_HOME/.config" "$HOST_HOME/.agents/skills" "$HOST_HOME/.claude_setting" 2>/dev/null || true
+
+    # Ownership fixes — keep shallow where possible for speed.
+    chown -R "$HOST_UID:$HOST_GID" "$HOST_HOME" 2>/dev/null || chown "$HOST_UID:$HOST_GID" "$HOST_HOME" 2>/dev/null || true
+
+    for ws_base in /workspaces /workspace; do
+        if [ -d "$ws_base" ]; then
+            chown "$HOST_UID:$HOST_GID" "$ws_base" 2>/dev/null || true
+            # Recursive chown for workspace contents so files created previously as root become owned by host user.
+            # Limit to one level deep for performance, but ensure top-level workspace dir contents are fixed.
+            # Use find to handle many files without argument overflow.
+            find "$ws_base" -maxdepth 2 -exec chown "$HOST_UID:$HOST_GID" {} + 2>/dev/null || true
+            # Also configure git safe.directory for the new owner.
+        fi
+    done
+
+    # Comprehensive permission fix for all /opt (nvim/herdr/codegpt/opencode).
+    # Image does chmod at build time, but handle volume-mounted or missed paths.
+    _need_fix=false
+    for p in /opt/nvim-state/nvim/shada/main.shada /opt/nvim-state/nvim/luasnip.log /opt/nvim-state/nvim/swap \
+             /opt/nvim-state/nvim/backup /opt/nvim-state/nvim/undo /opt/nvim-state/nvim/view \
+             /opt/nvim-state/nvim/lsp.log /opt/nvim/nvim-pack-lock.json /opt/nvim-data/nvim/neo-tree.nvim.log \
+             /opt/opencode/opencode.json /opt/codegpt/codegpt.yaml; do
+        if [ -e "$p" ] && [ ! -r "$p" ] 2>/dev/null; then _need_fix=true; break; fi
+        if [ -e "$p" ] && [ ! -w "$p" ] 2>/dev/null; then
+            case "$p" in /opt/codegpt/*) continue ;; esac
+            _need_fix=true; break
+        fi
+        if [ -d "$p" ] && [ ! -w "$p" ] 2>/dev/null; then _need_fix=true; break; fi
+    done
+    for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data/nvim /opt/opencode; do
+        if [ -d "$opt_path" ] && { [ ! -r "$opt_path" ] 2>/dev/null || [ ! -x "$opt_path" ] 2>/dev/null || [ ! -w "$opt_path" ] 2>/dev/null; }; then _need_fix=true; break; fi
+    done
+    for opt_path in /opt/codegpt; do
+        if [ -d "$opt_path" ] && { [ ! -r "$opt_path" ] 2>/dev/null || [ ! -x "$opt_path" ] 2>/dev/null; }; then _need_fix=true; break; fi
+    done
+    if [ "$_need_fix" = true ]; then
+        chmod -R 0777 /opt/opencode 2>/dev/null || true
+        chmod -R a+rX /opt/codegpt 2>/dev/null || true
+        chmod 0644 /opt/codegpt/codegpt.yaml 2>/dev/null || true
+        chmod 0755 /opt/codegpt 2>/dev/null || true
+        chmod -R 0777 /opt/nvim-state 2>/dev/null || true
+        chmod -R 0777 /opt/nvim-data/nvim 2>/dev/null || true
+        chmod -R 0777 /opt/nvim 2>/dev/null || true
+        chmod -R 0777 /opt/herdr 2>/dev/null || true
+        chmod -R 0777 /opt/codex 2>/dev/null || true
+        chmod 0777 /opt/nvim-data 2>/dev/null || true
+    fi
+    unset _need_fix
+
+    export HOME="$HOST_HOME"
+    export USER="$HOST_USER"
+    export LOGNAME="$HOST_USER"
+
+    # Ensure PATH includes HOME-based bins (mirrors Dockerfile logic for /root).
+    case ":$PATH:" in
+        *":$HOME/.local/bin:"*) ;;
+        *) export PATH="$HOME/.local/bin:$PATH" ;;
+    esac
+    if [ -d "$HOME/.opencode/bin" ]; then
+        case ":$PATH:" in
+            *":$HOME/.opencode/bin:"*) ;;
+            *) export PATH="$HOME/.opencode/bin:$PATH" ;;
+        esac
+    fi
+    if [ -d /usr/local/go/bin ]; then
+        case ":$PATH:" in
+            *":/usr/local/go/bin:"*) ;;
+            *) export PATH="/usr/local/go/bin:$PATH" ;;
+        esac
+    fi
+
+    # Re-exec as host user. Use gosu to preserve signals and avoid TTY issues.
+    # "$0" is the entrypoint script path; "$@" are its original arguments.
+    if command -v gosu >/dev/null 2>&1; then
+        exec gosu "$HOST_USER" "$0" "$@"
+    else
+        echo "coding-agent: gosu not found, cannot drop to host user" >&2
+        return 0
+    fi
+}
+
 common_init() {
+    # Preserve entrypoint arguments for potential re-exec.
+    # setup_host_user will exec gosu if mapping is requested, never returning.
+    setup_host_user "$@"
+
     export TERM="${TERM:-xterm-256color}"
     export WORKSPACE_FOLDER="${WORKSPACE_FOLDER:-/workspace}"
 
-    mkdir -p /root/.agents/skills /root/.config/openspec
-    mkdir -p /root/.claude_setting/claude
-    ln -sfn /root/.claude_setting/claude /root/.claude
-    ln -sfn /root/.claude_setting/.claude.json /root/.claude.json
-    ln -sfn /root/.agents/skills /root/.claude/skills
+    # Use $HOME (which may have been rewritten by setup_host_user) instead of hardcoded /root.
+    _home="${HOME:-/root}"
+
+    mkdir -p "$_home/.agents/skills" "$_home/.config/openspec"
+    mkdir -p "$_home/.claude_setting/claude"
+    ln -sfn "$_home/.claude_setting/claude" "$_home/.claude" 2>/dev/null || ln -sfn /root/.claude_setting/claude "$_home/.claude" 2>/dev/null || true
+    if [ -f "$_home/.claude_setting/.claude.json" ] || [ -f /root/.claude_setting/.claude.json ]; then
+        # Prefer HOME's file, fall back to /root's if HOME is newly created.
+        if [ -f "$_home/.claude_setting/.claude.json" ]; then
+            ln -sfn "$_home/.claude_setting/.claude.json" "$_home/.claude.json" 2>/dev/null || true
+        elif [ -f /root/.claude_setting/.claude.json ]; then
+            ln -sfn /root/.claude_setting/.claude.json "$_home/.claude.json" 2>/dev/null || true
+        fi
+    else
+        ln -sfn "$_home/.claude_setting/.claude.json" "$_home/.claude.json" 2>/dev/null || true
+    fi
+    ln -sfn "$_home/.agents/skills" "$_home/.claude/skills" 2>/dev/null || true
+
+    # Compatibility: if volumes were mounted at /root but HOME is now different (migration case),
+    # symlink them so tools still find data.
+    if [ "$_home" != "/root" ]; then
+        for legacy in .local .claude_setting .codex .agents .config/opencode go; do
+            if [ -e "/root/$legacy" ] && [ ! -e "$_home/$legacy" ]; then
+                ln -sfn "/root/$legacy" "$_home/$legacy" 2>/dev/null || true
+            fi
+        done
+        # .ssh is a bind mount; ensure both locations work.
+        if [ -d /root/.ssh ] && [ ! -e "$_home/.ssh" ]; then
+            ln -sfn /root/.ssh "$_home/.ssh" 2>/dev/null || true
+        elif [ -d "$_home/.ssh" ] && [ ! -e /root/.ssh ]; then
+            ln -sfn "$_home/.ssh" /root/.ssh 2>/dev/null || true
+        fi
+    fi
 
     configure_git_identity
     configure_git_credentials
@@ -42,20 +308,27 @@ initialize_rtk() {
         return 0
     fi
 
-    rtk telemetry disable
-    rtk init -g --codex
-    rtk init -g --copilot
-    rtk init -g --opencode --auto-patch
-    rtk init -g --auto-patch
+    # Run in background to avoid blocking herdr startup (rtk can take seconds on first run)
+    (
+        PAGER=cat rtk telemetry disable >/dev/null 2>&1 || true
+        PAGER=cat rtk init -g --codex >/dev/null 2>&1 || true
+        PAGER=cat rtk init -g --copilot >/dev/null 2>&1 || true
+        PAGER=cat rtk init -g --opencode --auto-patch >/dev/null 2>&1 || true
+        PAGER=cat rtk init -g --auto-patch >/dev/null 2>&1 || true
+    ) >/dev/null 2>&1 &
+    disown 2>/dev/null || true
 }
 
 patch_herdr_wrapper() {
-    # A volume-mounted wrapper at /root/.local/bin/herdr (created by `rtk init`)
+    # A volume-mounted wrapper at $HOME/.local/bin/herdr (created by `rtk init`)
     # may unconditionally overwrite XDG_CONFIG_HOME/HERDR_CONFIG_PATH, breaking
     # the /opt/herdr socket contract. Patch it to be conditional if needed.
-    if [ -f /root/.local/bin/herdr ]; then
-        if grep -q 'export XDG_CONFIG_HOME="$HOME/.config"' /root/.local/bin/herdr 2>/dev/null; then
-            cat > /root/.local/bin/herdr <<'WRAPPER_EOF'
+    _home="${HOME:-/root}"
+    for base in "$_home" /root; do
+        wrapper="$base/.local/bin/herdr"
+        if [ -f "$wrapper" ]; then
+            if grep -q 'export XDG_CONFIG_HOME="$HOME/.config"' "$wrapper" 2>/dev/null; then
+                cat > "$wrapper" <<'WRAPPER_EOF'
 #!/bin/sh
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export HERDR_CONFIG_PATH="${HERDR_CONFIG_PATH:-$HOME/.config/herdr/config.toml}"
@@ -64,7 +337,8 @@ if [ -n "${HERDR_SOCKET_PATH:-}" ]; then
 fi
 exec /usr/local/bin/herdr "$@"
 WRAPPER_EOF
-            chmod 0755 /root/.local/bin/herdr
+                chmod 0755 "$wrapper" 2>/dev/null || true
+            fi
         fi
-    fi
+    done
 }

@@ -4,7 +4,7 @@ set -eu
 
 # shellcheck source=lib/common.sh
 . /usr/local/lib/coding-agent/common.sh
-common_init
+common_init "$@"
 
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/opt}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-/opt/nvim-data}"
@@ -37,7 +37,11 @@ printf -v nvim_command '%q ' nvim "${args[@]}"
 # keeps the editor visually full-screen. The normal container tmux config stays
 # unchanged for other tmux sessions.
 nvim_tmux_conf="$(mktemp)"
-cp /root/.tmux.conf "$nvim_tmux_conf"
+_tmux_src="${HOME:-/root}/.tmux.conf"
+if [ ! -f "$_tmux_src" ] && [ -f /root/.tmux.conf ]; then
+    _tmux_src=/root/.tmux.conf
+fi
+cp "$_tmux_src" "$nvim_tmux_conf"
 cat >> "$nvim_tmux_conf" <<'EOF'
 set -g status off
 set-option -sg escape-time 10
