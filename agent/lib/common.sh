@@ -3,13 +3,20 @@
 # Shared runtime initialization for all agent entrypoints.
 # Keep entrypoint scripts limited to the behavior unique to each entrypoint.
 
-setup_host_user() {
-    # Only activate when explicitly requested.
-    # Supported values: "true", "1", "yes"
+_is_host_user_enabled() {
     case "${CODING_AGENT_AS_HOST_USER:-}" in
-        true|1|yes|TRUE|YES) ;;
-        *) return 0 ;;
+        true|1|yes|TRUE|YES|True|Yes) return 0 ;;
+        *) return 1 ;;
     esac
+}
+
+prepare_host_user() {
+    # Create/modify host user and fix permissions without dropping privileges.
+    # Unlike setup_host_user(), this does not re-exec via gosu — caller stays as root.
+    # Used by herdr-remote-entrypoint where sshd must remain root.
+    if ! _is_host_user_enabled; then
+        return 0
+    fi
 
     # Already non-root — nothing to do.
     if [ "$(id -u)" != "0" ]; then
@@ -155,10 +162,22 @@ setup_host_user() {
     fi
 
     # Ensure expected directories exist (they may be named volumes mounted at HOST_HOME).
-    mkdir -p "$HOST_HOME/.local/bin" "$HOST_HOME/.config" "$HOST_HOME/.agents/skills" "$HOST_HOME/.claude_setting" 2>/dev/null || true
+    # 盤點所有工具在 host-user 模式下會寫入的 HOME 子路徑，統一預建並修正權限，避免 nvim/opencode/codex 等在 herdr pane 中因 .cache/.local 無法寫入而報錯。
+    mkdir -p "$HOST_HOME/.cache" "$HOST_HOME/.local/bin" "$HOST_HOME/.local/share" "$HOST_HOME/.config" \
+             "$HOST_HOME/.agents/skills" "$HOST_HOME/.claude_setting" "$HOST_HOME/.codex" "$HOST_HOME/.opencode" \
+             "$HOST_HOME/.local/share/nvim" "$HOST_HOME/.local/state" \
+             "$HOST_HOME/.config/opencode" "$HOST_HOME/.config/nvim" 2>/dev/null || true
+    # nvim cache 預設為 $HOME/.cache/nvim，若沿用 /opt 需另外建 XDG_CACHE_HOME
+    mkdir -p /opt/nvim-cache 2>/dev/null || true
+    chmod 0777 /opt/nvim-cache 2>/dev/null || true
+    # Ensure XDG dirs for nvim/opencode are writable
+    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/herdr 2>/dev/null || true
+    chmod 0777 /opt/nvim-data /opt/nvim-state /opt/nvim-cache 2>/dev/null || true
 
     # Ownership fixes — keep shallow where possible for speed.
     chown -R "$HOST_UID:$HOST_GID" "$HOST_HOME" 2>/dev/null || chown "$HOST_UID:$HOST_GID" "$HOST_HOME" 2>/dev/null || true
+    # .cache/.local 可能為 symlink 到 volume，補一次明確 chown
+    chown "$HOST_UID:$HOST_GID" "$HOST_HOME/.cache" "$HOST_HOME/.local" "$HOST_HOME/.config" 2>/dev/null || true
 
     for ws_base in /workspaces /workspace; do
         if [ -d "$ws_base" ]; then
@@ -172,41 +191,55 @@ setup_host_user() {
     done
 
     # Comprehensive permission fix for all /opt. Use stat (not test -w as root) to avoid false negatives.
-    _need_fix=false
+    # Optimized: only chmod paths that actually need fixing, not all-or-nothing (avoids heavy `chmod -R` on every restart when only /opt/herdr is 770).
     _has_other_w() { _p=$(stat -c %a "$1" 2>/dev/null || echo 000); _o=$(printf "%s" "$_p" | tail -c1); case "$_o" in 2|3|6|7) return 0 ;; *) return 1 ;; esac; }
     _has_other_rx() { _p=$(stat -c %a "$1" 2>/dev/null || echo 000); _o=$(printf "%s" "$_p" | tail -c1); case "$_o" in 4|5|6|7) return 0 ;; *) return 1 ;; esac; }
     for p in /opt/nvim-state/nvim/shada/main.shada /opt/nvim-state/nvim/luasnip.log /opt/nvim-state/nvim/swap \
              /opt/nvim-state/nvim/backup /opt/nvim-state/nvim/undo /opt/nvim-state/nvim/view \
              /opt/nvim-state/nvim/lsp.log /opt/nvim/nvim-pack-lock.json /opt/nvim-data/nvim/neo-tree.nvim.log \
              /opt/opencode/opencode.json /opt/codegpt/codegpt.yaml; do
-        if [ -e "$p" ] && ! _has_other_rx "$p" 2>/dev/null; then _need_fix=true; break; fi
-        if [ -e "$p" ] && ! _has_other_w "$p" 2>/dev/null; then case "$p" in /opt/codegpt/*) ;; *) _need_fix=true; break ;; esac; fi
+        if [ -e "$p" ] && ! _has_other_rx "$p" 2>/dev/null; then chmod a+rX "$p" 2>/dev/null || true; fi
+        if [ -e "$p" ] && ! _has_other_w "$p" 2>/dev/null; then case "$p" in /opt/codegpt/*) ;; *) chmod 0644 "$p" 2>/dev/null || chmod 0666 "$p" 2>/dev/null || true ;; esac; fi
     done
     for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data/nvim /opt/opencode; do
-        if [ -d "$opt_path" ] && ! _has_other_w "$opt_path" 2>/dev/null; then _need_fix=true; break; fi
+        if [ -d "$opt_path" ] && ! _has_other_w "$opt_path" 2>/dev/null; then
+            # For /opt/herdr fallback to simple chmod if already host-owned with 770 (host-user mode intentionally uses 770)
+            if [ "$opt_path" = "/opt/herdr" ] && [ "$(stat -c %u "$opt_path" 2>/dev/null || echo 0)" = "${HOST_UID:-}" ] && [ "$(stat -c %a "$opt_path" 2>/dev/null || echo 000)" = "770" ]; then
+                continue
+            fi
+            chmod 0777 "$opt_path" 2>/dev/null || true
+            # Only recurse for small dirs; heavy nvim dirs only if truly needed and not already 777
+            case "$opt_path" in
+                /opt/nvim-data/nvim) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/nvim-state) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/nvim) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/herdr) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/codex) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/opencode) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+            esac
+        fi
     done
     for opt_path in /opt /opt/codegpt; do
-        if [ -d "$opt_path" ] && ! _has_other_rx "$opt_path" 2>/dev/null; then _need_fix=true; break; fi
+        if [ -d "$opt_path" ] && ! _has_other_rx "$opt_path" 2>/dev/null; then
+            if [ "$opt_path" = "/opt" ]; then chmod 0777 "$opt_path" 2>/dev/null || true; else chmod 0755 "$opt_path" 2>/dev/null || true; fi
+            case "$opt_path" in /opt/codegpt) chmod -R a+rX "$opt_path" 2>/dev/null || true; chmod 0644 "$opt_path/codegpt.yaml" 2>/dev/null || true ;; esac
+        fi
     done
     unset -f _has_other_w _has_other_rx
-    if [ "$_need_fix" = true ]; then
-        chmod 0777 /opt 2>/dev/null || true
-        chmod -R 0777 /opt/opencode 2>/dev/null || true
-        chmod -R a+rX /opt/codegpt 2>/dev/null || true
-        chmod 0644 /opt/codegpt/codegpt.yaml 2>/dev/null || true
-        chmod 0755 /opt/codegpt 2>/dev/null || true
-        chmod -R 0777 /opt/nvim-state 2>/dev/null || true
-        chmod -R 0777 /opt/nvim-data/nvim 2>/dev/null || true
-        chmod -R 0777 /opt/nvim 2>/dev/null || true
-        chmod -R 0777 /opt/herdr 2>/dev/null || true
-        chmod -R 0777 /opt/codex 2>/dev/null || true
-        chmod 0777 /opt/nvim-data 2>/dev/null || true
-    fi
-    unset _need_fix
 
     export HOME="$HOST_HOME"
     export USER="$HOST_USER"
     export LOGNAME="$HOST_USER"
+
+    # 統一 XDG 路徑：nvim/herdr 等在 host-user 下必須指向可寫的 /opt 或 $HOME，避免預設 $HOME/.cache 權限問題
+    export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+    export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/opt}"
+    export XDG_DATA_HOME="${XDG_DATA_HOME:-/opt/nvim-data}"
+    export XDG_STATE_HOME="${XDG_STATE_HOME:-/opt/nvim-state}"
+    # 確保 XDG_CACHE_HOME 存在且可寫（nvim loader 會在此建 nvim/ 子目錄）
+    mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
+    chown "$HOST_UID:$HOST_GID" "$XDG_CACHE_HOME" 2>/dev/null || true
+    chmod 0777 "$XDG_CACHE_HOME" 2>/dev/null || true
 
     # Ensure PATH includes HOME-based bins (mirrors Dockerfile logic for /root).
     case ":$PATH:" in
@@ -225,14 +258,25 @@ setup_host_user() {
             *) export PATH="/usr/local/go/bin:$PATH" ;;
         esac
     fi
+}
 
-    # Re-exec as host user. Use gosu to preserve signals and avoid TTY issues.
-    # "$0" is the entrypoint script path; "$@" are its original arguments.
-    if command -v gosu >/dev/null 2>&1; then
-        exec gosu "$HOST_USER" "$0" "$@"
-    else
-        echo "coding-agent: gosu not found, cannot drop to host user" >&2
+setup_host_user() {
+    if ! _is_host_user_enabled; then
         return 0
+    fi
+    prepare_host_user "$@"
+
+    # If prepare_host_user set HOME/USER, we are still root — now drop privileges.
+    if [ "$(id -u)" = "0" ] && [ -n "${HOST_USER:-}" ] && id "$HOST_USER" >/dev/null 2>&1; then
+        if [ "${CODING_AGENT_KEEP_ROOT:-}" = "true" ]; then
+            return 0
+        fi
+        if command -v gosu >/dev/null 2>&1; then
+            exec gosu "$HOST_USER" "$0" "$@"
+        else
+            echo "coding-agent: gosu not found, cannot drop to host user" >&2
+            return 0
+        fi
     fi
 }
 

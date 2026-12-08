@@ -137,6 +137,38 @@ start() {
     NCHC_RAP_KEY
   )
 
+  # --- host user mapping (CODING_AGENT_AS_HOST_USER) ---
+  # 與 scripts/coding-agent.zsh 保持一致：當 CODING_AGENT_AS_HOST_USER=true 時，
+  # 容器內以 host 相同 UID/GID 執行 herdr/workspace，避免 /workspaces 下新建檔案
+  # 在 host 上變成 root:root。sshd 仍以 root 執行 (PID 1)，herdr server 則 via gosu
+  # 切到一般 user。
+  local use_host_user=false
+  case "${CODING_AGENT_AS_HOST_USER:-}" in
+    true|1|yes|TRUE|YES|True|Yes) use_host_user=true ;;
+  esac
+  local host_user="coding-agent"
+  local host_home="/home/$host_user"
+  local host_uid="" host_gid="" host_docker_gid=""
+  local -a host_env_args=()
+  if [ "$use_host_user" = true ]; then
+    host_uid=$(id -u)
+    host_gid=$(id -g)
+    if [ -S /var/run/docker.sock ]; then
+      host_docker_gid=$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -f %g /var/run/docker.sock 2>/dev/null || echo "")
+    fi
+    host_env_args=(
+      -e CODING_AGENT_AS_HOST_USER=true
+      -e HOST_UID="$host_uid"
+      -e HOST_GID="$host_gid"
+      -e HOST_USER="$host_user"
+      -e HOST_HOME="$host_home"
+      -e HOME="$host_home"
+    )
+    if [ -n "$host_docker_gid" ]; then
+      host_env_args+=(-e HOST_DOCKER_GID="$host_docker_gid")
+    fi
+  fi
+
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --name)
@@ -307,16 +339,32 @@ start() {
     -e "WORKSPACE_FOLDER=${first_workspace}"
     -w "$first_workspace"
   )
+  # Append host-user env if enabled (keeps sshd root, herdr runs as host user)
+  if [ "$use_host_user" = true ]; then
+    run_args+=("${host_env_args[@]}")
+  fi
 
   if [ "$persist_state" = true ]; then
     run_args+=(-v "${STATE_VOLUME}:/opt/herdr")
   fi
   run_args+=(-v "${SSH_VOLUME}:/etc/ssh")
   if [ "$agent_volumes" = true ]; then
-    local agent_volume
-    for agent_volume in "${AGENT_VOLUMES[@]}"; do
-      run_args+=(-v "$agent_volume")
-    done
+    if [ "$use_host_user" = true ]; then
+      # Mount agent volumes at HOST_HOME instead of /root, matching coding-agent.zsh
+      run_args+=(
+        -v "vscocde-golang-devcontainer:${host_home}/go"
+        -v "opencode_setting:${host_home}/.local"
+        -v "claude_setting:${host_home}/.claude_setting"
+        -v "codex_setting:${host_home}/.codex"
+        -v "agent_setting:${host_home}/.agents"
+        -v "opencode_config:${host_home}/.config/opencode"
+      )
+    else
+      local agent_volume
+      for agent_volume in "${AGENT_VOLUMES[@]}"; do
+        run_args+=(-v "$agent_volume")
+      done
+    fi
   fi
   run_args+=("${workspace_mounts[@]}")
   if [ "$docker_socket" = true ]; then
@@ -359,6 +407,7 @@ Workspace:                      ${first_workspace}
 State volume:                   $( [ "$persist_state" = true ] && printf '%s' "$STATE_VOLUME" || printf 'disabled' )
 SSH host-key volume:            ${SSH_VOLUME}
 Shared agent volumes:           $( [ "$agent_volumes" = true ] && printf 'enabled' || printf 'disabled' )
+User mapping:                   $( if [ "$use_host_user" = true ]; then printf 'host user %s (%s:%s) via gosu (sshd stays root)' "$host_user" "$host_uid" "$host_gid"; else printf 'root (CODING_AGENT_AS_HOST_USER not set)'; fi )
 
 From another machine, add this host:
   herdr machine add ssh://root@${hint}:${PORT} --label ${NAME}

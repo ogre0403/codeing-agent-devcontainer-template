@@ -724,45 +724,48 @@ COPY config/tmux/tmux.conf /root/.tmux.conf
 COPY config/herdr/herdr.toml /opt/herdr/config.toml
 COPY config/herdr/file-viewer.toml /opt/herdr/plugins/config/herdr-file-viewer/config.toml
 
+# --- permission fix before small-file COPYs (cacheable) ----------------------
+# 目的：chmod 不依賴 agent/config 等小檔案，避免不相關檔案一改就讓整段 chmod cache 失效。
+# 做法：把目錄權限修正移到 COPY 之前，檔案權限改用 COPY --chmod 直接指定。
+RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/nvim-cache && \
+    chmod 0755 /usr/local/lib/coding-agent 2>/dev/null || true && \
+    chmod 0777 /opt 2>/dev/null || true && \
+    chmod 0777 /opt/nvim-data 2>/dev/null || true && \
+    chmod 0777 /opt/nvim-cache 2>/dev/null || true && \
+    chmod -R 0777 /opt/nvim-state 2>/dev/null || true && \
+    chmod -R 0777 /opt/nvim-data/nvim 2>/dev/null || true && \
+    chmod -R 0777 /opt/nvim 2>/dev/null || true && \
+    chmod -R 0777 /opt/herdr 2>/dev/null || true && \
+    chmod -R 0777 /opt/codex 2>/dev/null || true && \
+    chmod 0777 /opt/opencode 2>/dev/null || true && \
+    chmod 0755 /opt/codegpt 2>/dev/null || true && \
+    chmod -R 0777 /opt/opencode 2>/dev/null || true && \
+    chmod -R a+rX /opt/nvim-data 2>/dev/null || true && \
+    chmod -R a+rX /opt/codegpt /opt/nvim 2>/dev/null || true && \
+    chmod 0755 /usr/local/bin/opencode /usr/local/bin/openstack 2>/dev/null || true
+
 COPY --chmod=0755 agent/entrypoint.sh /usr/local/bin/agent-entrypoint
 COPY --chmod=0755 agent/herdr-entrypoint.sh /usr/local/bin/herdr-entrypoint
 COPY --chmod=0755 agent/herdr-remote-entrypoint.sh /usr/local/bin/herdr-remote-entrypoint
 COPY --chmod=0755 agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
 COPY --chmod=0755 agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY --chmod=0644 agent/lib/common.sh /usr/local/lib/coding-agent/common.sh
-RUN chmod 0755 /usr/local/lib/coding-agent && chmod 0644 /usr/local/lib/coding-agent/common.sh
-# Comprehensive permission fix: all /opt subdirs need write for host_user (git-igitt needs /opt/git-igitt, etc).
-RUN chmod 0777 /opt 2>/dev/null || true && \
-    chmod 0777 /opt/nvim-data 2>/dev/null || true && \
-    chmod -R 0777 /opt/nvim-state 2>/dev/null || true && \
-    chmod -R 0777 /opt/nvim-data/nvim 2>/dev/null || true && \
-    chmod -R 0777 /opt/nvim 2>/dev/null || true && \
-    chmod -R 0777 /opt/herdr 2>/dev/null || true && \
-    chmod -R 0777 /opt/codex 2>/dev/null || true && \
-    chmod -R a+rX /opt/nvim-data 2>/dev/null || true && \
-    chmod 0755 /usr/local/bin/opencode /usr/local/bin/openstack 2>/dev/null || true
 COPY --chmod=0755 agent/git-askpass.sh /usr/local/bin/git-askpass
-COPY config/opencode/opencode.json /opt/opencode/opencode.json
+COPY --chmod=0644 config/opencode/opencode.json /opt/opencode/opencode.json
 COPY --chmod=0644 config/codegpt/codegpt.yaml /opt/codegpt/codegpt.yaml
-RUN chmod 0777 /opt/opencode 2>/dev/null || true && \
-    chmod 0755 /opt/codegpt 2>/dev/null || true && \
-    chmod 0644 /opt/opencode/opencode.json 2>/dev/null || true && \
-    chmod 0644 /opt/codegpt/codegpt.yaml 2>/dev/null || true
 
 # CodeGPT ignores XDG_CONFIG_HOME, so point every invocation at the managed
 # config through the `codegpt` shell alias instead of duplicating the file.
 RUN if [ "${INSTALL_CODEGPT}" != "true" ]; then \
         rm -rf /opt/codegpt; \
     fi
-# Ensure all /opt configs are readable/writable for host_user (opencode needs write)
-RUN chmod -R 0777 /opt/opencode 2>/dev/null || true && \
-    chmod -R a+rX /opt/codegpt /opt/nvim 2>/dev/null || true && \
-    chmod 0755 /opt/codegpt 2>/dev/null || true && \
-    chmod 0644 /opt/codegpt/codegpt.yaml 2>/dev/null || true
 
 ENV PATH="/root/.local/bin:${PATH}" \
     HERDR_CONFIG_PATH="/opt/herdr/config.toml" \
     XDG_CONFIG_HOME="/opt" \
+    XDG_CACHE_HOME="/opt/nvim-cache" \
+    XDG_DATA_HOME="/opt/nvim-data" \
+    XDG_STATE_HOME="/opt/nvim-state" \
     LANG="C.UTF-8" \
     LANGUAGE="C.UTF-8" \
     LC_CTYPE="C.UTF-8" \
@@ -775,7 +778,7 @@ RUN tool_path="/root/.local/bin"; \
     for profile in /root/.profile /root/.zprofile /root/.zshrc; do \
         printf 'export PATH="%s:$PATH"\n' "$tool_path" >> "$profile"; \
         if [ "${INSTALL_NEOVIM}" = "true" ]; then \
-            printf '%s\n' "alias nvim='XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state /usr/local/bin/nvim'" >> "$profile"; \
+            printf '%s\n' "alias nvim='XDG_CACHE_HOME=/opt/nvim-cache XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state /usr/local/bin/nvim'" >> "$profile"; \
         fi; \
         if [ "${INSTALL_HERDR}" = "true" ]; then \
             printf '%s\n' "alias herdr='XDG_CONFIG_HOME=/opt /usr/local/bin/herdr'" >> "$profile"; \

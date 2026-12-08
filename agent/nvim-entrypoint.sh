@@ -6,9 +6,12 @@ set -eu
 . /usr/local/lib/coding-agent/common.sh
 common_init "$@"
 
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/opt/nvim-cache}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/opt}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-/opt/nvim-data}"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-/opt/nvim-state}"
+mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
+chmod 0777 "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
 
 HOST_PROJECT_PATH="${HOST_PROJECT_PATH:-}"
 
