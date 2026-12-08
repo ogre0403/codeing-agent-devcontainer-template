@@ -220,15 +220,11 @@ _start_herdr_server() {
     : >"$config_dir/herdr-server.out" 2>/dev/null || true
     if [ -n "$_run_user" ]; then
         echo "herdr-remote-entrypoint: starting herdr server as $_run_user (sshd remains root, HOME=$HOME, XDG_CONFIG_HOME=$XDG_CONFIG_HOME)" >&2
-        _host_gid="$(id -g "$_run_user" 2>/dev/null || echo "")"
         # Log for debugging permission issues
         ls -ld "$config_dir" "${WORKSPACE_FOLDER:-}" 2>&1 | while IFS= read -r line; do echo "herdr-remote-entrypoint: perms: $line" >&2; done || true
         id "$_run_user" >&2 || true
-        if [ -n "$_host_gid" ] && [ "$_host_gid" != "0" ]; then
-            setsid gosu "${_run_user}:${_host_gid}" /usr/local/bin/herdr server </dev/null >>"$config_dir/herdr-server.out" 2>&1 &
-        else
-            setsid gosu "$_run_user" /usr/local/bin/herdr server </dev/null >>"$config_dir/herdr-server.out" 2>&1 &
-        fi
+        # 重要：不可用 gosu user:gid，會丟失 supplementary groups（如 hostdocker），導致 --docker-socket 失效
+        setsid gosu "$_run_user" /usr/local/bin/herdr server </dev/null >>"$config_dir/herdr-server.out" 2>&1 &
     else
         echo "herdr-remote-entrypoint: starting herdr server as root" >&2
         setsid /usr/local/bin/herdr server </dev/null >>"$config_dir/herdr-server.out" 2>&1 &
