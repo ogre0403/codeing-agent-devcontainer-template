@@ -194,12 +194,18 @@ prepare_host_user() {
     # Optimized: only chmod paths that actually need fixing, not all-or-nothing (avoids heavy `chmod -R` on every restart when only /opt/herdr is 770).
     _has_other_w() { _p=$(stat -c %a "$1" 2>/dev/null || echo 000); _o=$(printf "%s" "$_p" | tail -c1); case "$_o" in 2|3|6|7) return 0 ;; *) return 1 ;; esac; }
     _has_other_rx() { _p=$(stat -c %a "$1" 2>/dev/null || echo 000); _o=$(printf "%s" "$_p" | tail -c1); case "$_o" in 4|5|6|7) return 0 ;; *) return 1 ;; esac; }
-    for p in /opt/nvim-state/nvim/shada/main.shada /opt/nvim-state/nvim/luasnip.log /opt/nvim-state/nvim/swap \
-             /opt/nvim-state/nvim/backup /opt/nvim-state/nvim/undo /opt/nvim-state/nvim/view \
+    for p in /opt/nvim-state/nvim/shada/main.shada /opt/nvim-state/nvim/luasnip.log \
              /opt/nvim-state/nvim/lsp.log /opt/nvim/nvim-pack-lock.json /opt/nvim-data/nvim/neo-tree.nvim.log \
              /opt/opencode/opencode.json /opt/codegpt/codegpt.yaml; do
         if [ -e "$p" ] && ! _has_other_rx "$p" 2>/dev/null; then chmod a+rX "$p" 2>/dev/null || true; fi
         if [ -e "$p" ] && ! _has_other_w "$p" 2>/dev/null; then case "$p" in /opt/codegpt/*) ;; *) chmod 0644 "$p" 2>/dev/null || chmod 0666 "$p" 2>/dev/null || true ;; esac; fi
+    done
+    # nvim 的 swap/backup/undo/view 是目錄，需 0777 而非 0644，否則 E303: Unable to open swap file
+    for p in /opt/nvim-state/nvim/swap /opt/nvim-state/nvim/backup /opt/nvim-state/nvim/undo /opt/nvim-state/nvim/view; do
+        if [ -e "$p" ] && ! _has_other_w "$p" 2>/dev/null; then
+            if [ -d "$p" ]; then chmod 0777 "$p" 2>/dev/null || true; else chmod 0644 "$p" 2>/dev/null || true; fi
+        fi
+        if [ -e "$p" ] && [ -d "$p" ] && ! _has_other_rx "$p" 2>/dev/null; then chmod 0777 "$p" 2>/dev/null || true; fi
     done
     # opencode 會在 /opt/nvim-data/opencode/log 寫檔，需一併盤點，否則切到一般 user 後會 EACCES
     for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data /opt/nvim-data/nvim /opt/nvim-data/opencode /opt/nvim-data/opencode/log /opt/nvim-cache /opt/opencode /opt/nvim-data/rtk; do
