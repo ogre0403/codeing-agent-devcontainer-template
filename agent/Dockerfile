@@ -461,6 +461,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         less \
         libcurl4t64 \
         libexpat1 \
+        libicu76 \
+        locales \
         make \
         openssh-client \
         perl \
@@ -473,6 +475,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         wget \
         zlib1g \
         zsh && \
+    sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen && \
+    locale-gen en_US.UTF-8 2>/dev/null || true && \
+    update-locale LANG=en_US.UTF-8 2>/dev/null || true && \
     if [ "${INSTALL_TREESITTER_TOOLCHAIN}" = "true" ]; then \
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev; \
     fi && \

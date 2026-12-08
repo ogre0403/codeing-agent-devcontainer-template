@@ -2,6 +2,18 @@
 
 set -eu
 
+# .NET apps (herdr, officecli) require ICU. The image should ship libicu76, but
+# fall back to invariant mode so already-built images without the fix still work.
+if ! ldconfig -p 2>/dev/null | grep -q libicu; then
+    if [ ! -e /usr/lib/x86_64-linux-gnu/libicuuc.so.76 ] && [ ! -e /usr/lib/aarch64-linux-gnu/libicuuc.so.76 ] && [ ! -e /usr/lib/libicuuc.so* ]; then
+        export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+    fi
+fi
+# `locales` may not be installed on older images; ensure en_US.UTF-8 exists or fall back.
+if ! locale -a 2>/dev/null | grep -qi "en_US.utf8\|en_US.UTF-8"; then
+    export LANG=C.UTF-8 LC_ALL=C.UTF-8 2>/dev/null || true
+fi
+
 # Install openspec skill global
 tmp=$(mktemp -d)
 openspec init --scope global --tools opencode "$tmp"
