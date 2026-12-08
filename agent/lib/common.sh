@@ -201,7 +201,8 @@ prepare_host_user() {
         if [ -e "$p" ] && ! _has_other_rx "$p" 2>/dev/null; then chmod a+rX "$p" 2>/dev/null || true; fi
         if [ -e "$p" ] && ! _has_other_w "$p" 2>/dev/null; then case "$p" in /opt/codegpt/*) ;; *) chmod 0644 "$p" 2>/dev/null || chmod 0666 "$p" 2>/dev/null || true ;; esac; fi
     done
-    for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data/nvim /opt/opencode; do
+    # opencode 會在 /opt/nvim-data/opencode/log 寫檔，需一併盤點，否則切到一般 user 後會 EACCES
+    for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data /opt/nvim-data/nvim /opt/nvim-data/opencode /opt/nvim-data/opencode/log /opt/nvim-cache /opt/opencode /opt/nvim-data/rtk; do
         if [ -d "$opt_path" ] && ! _has_other_w "$opt_path" 2>/dev/null; then
             # For /opt/herdr fallback to simple chmod if already host-owned with 770 (host-user mode intentionally uses 770)
             if [ "$opt_path" = "/opt/herdr" ] && [ "$(stat -c %u "$opt_path" 2>/dev/null || echo 0)" = "${HOST_UID:-}" ] && [ "$(stat -c %a "$opt_path" 2>/dev/null || echo 000)" = "770" ]; then
@@ -211,7 +212,11 @@ prepare_host_user() {
             # Only recurse for small dirs; heavy nvim dirs only if truly needed and not already 777
             case "$opt_path" in
                 /opt/nvim-data/nvim) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/nvim-data/opencode) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/nvim-data/opencode/log) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/nvim-data) chmod 0777 "$opt_path" 2>/dev/null || true; chmod 0777 /opt/nvim-data/opencode 2>/dev/null || true; chmod 0777 /opt/nvim-data/rtk 2>/dev/null || true ;;
                 /opt/nvim-state) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/nvim-cache) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/nvim) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/herdr) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/codex) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
@@ -219,6 +224,17 @@ prepare_host_user() {
             esac
         fi
     done
+    # 兜底：opencode/rtk 首次以 root 啟動產生的 log 檔若已存在為 root:root 755/644，一般 user 無法寫入，補一次遞迴修復（chown 比 chmod 更徹底）
+    for _fix_path in /opt/nvim-data/opencode /opt/nvim-data/rtk; do
+        if [ -d "$_fix_path" ]; then
+            if ! _has_other_w "$_fix_path" 2>/dev/null; then
+                chown -R "$HOST_UID:$HOST_GID" "$_fix_path" 2>/dev/null || chmod -R 0777 "$_fix_path" 2>/dev/null || true
+            elif [ -f "$_fix_path/log/opencode.log" ] && ! _has_other_w "$_fix_path/log/opencode.log" 2>/dev/null; then
+                chown -R "$HOST_UID:$HOST_GID" "$_fix_path" 2>/dev/null || chmod -R 0777 "$_fix_path" 2>/dev/null || true
+            fi
+        fi
+    done
+    unset _fix_path
     for opt_path in /opt /opt/codegpt; do
         if [ -d "$opt_path" ] && ! _has_other_rx "$opt_path" 2>/dev/null; then
             if [ "$opt_path" = "/opt" ]; then chmod 0777 "$opt_path" 2>/dev/null || true; else chmod 0755 "$opt_path" 2>/dev/null || true; fi
@@ -352,13 +368,27 @@ initialize_rtk() {
     fi
 
     # Run in background to avoid blocking herdr startup (rtk can take seconds on first run)
-    (
-        PAGER=cat rtk telemetry disable >/dev/null 2>&1 || true
-        PAGER=cat rtk init -g --codex >/dev/null 2>&1 || true
-        PAGER=cat rtk init -g --copilot >/dev/null 2>&1 || true
-        PAGER=cat rtk init -g --opencode --auto-patch >/dev/null 2>&1 || true
-        PAGER=cat rtk init -g --auto-patch >/dev/null 2>&1 || true
-    ) >/dev/null 2>&1 &
+    # 若為 host-user 模式，必須以一般 user 執行，否則會在 /opt/nvim-data/opencode 等產生 root:root 755，導致後續 opencode 以 coding-agent 寫入時 EACCES。
+    if _is_host_user_enabled 2>/dev/null && [ -n "${HOST_USER:-}" ] && id "$HOST_USER" >/dev/null 2>&1 && command -v gosu >/dev/null 2>&1; then
+        (
+            PAGER=cat gosu "$HOST_USER" rtk telemetry disable >/dev/null 2>&1 || true
+            PAGER=cat gosu "$HOST_USER" rtk init -g --codex >/dev/null 2>&1 || true
+            PAGER=cat gosu "$HOST_USER" rtk init -g --copilot >/dev/null 2>&1 || true
+            PAGER=cat gosu "$HOST_USER" rtk init -g --opencode --auto-patch >/dev/null 2>&1 || true
+            PAGER=cat gosu "$HOST_USER" rtk init -g --auto-patch >/dev/null 2>&1 || true
+            # 兜底修復：若歷史上已產生 root 權限的 opencode 快取，補 chmod
+            chmod -R 0777 /opt/nvim-data/opencode 2>/dev/null || true
+            chmod -R 0777 /opt/nvim-data/rtk 2>/dev/null || true
+        ) >/dev/null 2>&1 &
+    else
+        (
+            PAGER=cat rtk telemetry disable >/dev/null 2>&1 || true
+            PAGER=cat rtk init -g --codex >/dev/null 2>&1 || true
+            PAGER=cat rtk init -g --copilot >/dev/null 2>&1 || true
+            PAGER=cat rtk init -g --opencode --auto-patch >/dev/null 2>&1 || true
+            PAGER=cat rtk init -g --auto-patch >/dev/null 2>&1 || true
+        ) >/dev/null 2>&1 &
+    fi
     disown 2>/dev/null || true
 }
 
