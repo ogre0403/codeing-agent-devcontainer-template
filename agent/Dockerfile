@@ -694,7 +694,8 @@ RUN if [ "${INSTALL_RTK}" = "true" ]; then \
     fi
 
 RUN if [ "${INSTALL_CODEGRAPH}" = "true" ]; then \
-        curl -fsSL "https://raw.githubusercontent.com/colbymchenry/codegraph/${CODEGRAPH_VERSION}/install.sh" | CODEGRAPH_VERSION="${CODEGRAPH_VERSION}" CODEGRAPH_BIN_DIR=/usr/local/bin sh; \
+        curl -fsSL "https://raw.githubusercontent.com/colbymchenry/codegraph/${CODEGRAPH_VERSION}/install.sh" | CODEGRAPH_VERSION="${CODEGRAPH_VERSION}" CODEGRAPH_INSTALL_DIR=/opt/codegraph CODEGRAPH_BIN_DIR=/usr/local/bin sh; \
+        chmod -R a+rX /opt/codegraph 2>/dev/null || true; \
     fi
 
 RUN if [ "${INSTALL_CODEGPT}" = "true" ]; then \
@@ -727,7 +728,7 @@ COPY config/herdr/file-viewer.toml /opt/herdr/plugins/config/herdr-file-viewer/c
 # --- permission fix before small-file COPYs (cacheable) ----------------------
 # 目的：chmod 不依賴 agent/config 等小檔案，避免不相關檔案一改就讓整段 chmod cache 失效。
 # 做法：把目錄權限修正移到 COPY 之前，檔案權限改用 COPY --chmod 直接指定。
-RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/nvim-cache && \
+RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache && \
     chmod 0755 /usr/local/lib/coding-agent 2>/dev/null || true && \
     chmod 0777 /opt 2>/dev/null || true && \
     chmod 0777 /opt/nvim-data 2>/dev/null || true && \
@@ -742,6 +743,7 @@ RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/nvim-ca
     chmod -R 0777 /opt/opencode 2>/dev/null || true && \
     chmod -R a+rX /opt/nvim-data 2>/dev/null || true && \
     chmod -R a+rX /opt/codegpt /opt/nvim 2>/dev/null || true && \
+    chmod -R a+rX /opt/codegraph 2>/dev/null || true && \
     chmod 0755 /usr/local/bin/opencode /usr/local/bin/openstack 2>/dev/null || true
 
 COPY --chmod=0755 agent/entrypoint.sh /usr/local/bin/agent-entrypoint
