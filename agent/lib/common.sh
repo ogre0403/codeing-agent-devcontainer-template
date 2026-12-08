@@ -171,8 +171,10 @@ prepare_host_user() {
     mkdir -p /opt/nvim-cache 2>/dev/null || true
     chmod 0777 /opt/nvim-cache 2>/dev/null || true
     # Ensure XDG dirs for nvim/opencode are writable
-    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/herdr 2>/dev/null || true
-    chmod 0777 /opt/nvim-data /opt/nvim-state /opt/nvim-cache 2>/dev/null || true
+    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/herdr /opt/git-graph 2>/dev/null || true
+    chmod 0777 /opt/nvim-data /opt/nvim-state /opt/nvim-cache /opt/git-graph 2>/dev/null || true
+    # /opt 本身需 0777，否則 host-user 無法在 XDG_CONFIG_HOME=/opt 下新建 git-graph 等子目錄（git-igitt 會 Permission denied）
+    chmod 0777 /opt 2>/dev/null || true
 
     # Ownership fixes — keep shallow where possible for speed.
     chown -R "$HOST_UID:$HOST_GID" "$HOST_HOME" 2>/dev/null || chown "$HOST_UID:$HOST_GID" "$HOST_HOME" 2>/dev/null || true
@@ -207,6 +209,16 @@ prepare_host_user() {
         fi
         if [ -e "$p" ] && [ -d "$p" ] && ! _has_other_rx "$p" 2>/dev/null; then chmod 0777 "$p" 2>/dev/null || true; fi
     done
+    # 修復建置階段以 root 0700 產生的 /opt/nvim-state/nvim（image copy-up 到 volume）：
+    # 父目錄 /opt/nvim-state 本身是 0777，但子目錄 nvim 可能是 0700，舊邏輯只檢查父目錄會漏掉。
+    # 此處在仍為 root 時直接檢查子目錄權限並遞迴修復。
+    if [ -d /opt/nvim-state/nvim ] && ! _has_other_w /opt/nvim-state/nvim 2>/dev/null; then
+        chmod -R 0777 /opt/nvim-state 2>/dev/null || true
+    fi
+    if [ -d /opt/nvim-state/nvim/shada ] && ! _has_other_w /opt/nvim-state/nvim/shada 2>/dev/null; then
+        chmod 0777 /opt/nvim-state/nvim/shada 2>/dev/null || true
+        chmod 0644 /opt/nvim-state/nvim/shada/main.shada 2>/dev/null || chmod 0666 /opt/nvim-state/nvim/shada/main.shada 2>/dev/null || true
+    fi
     # opencode 會在 /opt/nvim-data/opencode/log 寫檔，需一併盤點，否則切到一般 user 後會 EACCES
     for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data /opt/nvim-data/nvim /opt/nvim-data/opencode /opt/nvim-data/opencode/log /opt/nvim-cache /opt/opencode /opt/nvim-data/rtk; do
         if [ -d "$opt_path" ] && ! _has_other_w "$opt_path" 2>/dev/null; then
@@ -241,9 +253,15 @@ prepare_host_user() {
         fi
     done
     unset _fix_path
-    for opt_path in /opt /opt/codegpt; do
+    # /opt 需檢查寫權限（git-igitt 要在 /opt/git-graph 下建檔），而 /opt/codegpt 僅需讀執行
+    if [ -d /opt ] && ! _has_other_w /opt 2>/dev/null; then chmod 0777 /opt 2>/dev/null || true; fi
+    # git-igitt/git-graph 共用 XDG_CONFIG_HOME=/opt，需確保子目錄可寫
+    if [ -d /opt/git-graph ] || mkdir -p /opt/git-graph 2>/dev/null; then
+        if [ -d /opt/git-graph ] && ! _has_other_w /opt/git-graph 2>/dev/null; then chmod 0777 /opt/git-graph 2>/dev/null || true; fi
+    fi
+    for opt_path in /opt/codegpt; do
         if [ -d "$opt_path" ] && ! _has_other_rx "$opt_path" 2>/dev/null; then
-            if [ "$opt_path" = "/opt" ]; then chmod 0777 "$opt_path" 2>/dev/null || true; else chmod 0755 "$opt_path" 2>/dev/null || true; fi
+            chmod 0755 "$opt_path" 2>/dev/null || true
             case "$opt_path" in /opt/codegpt) chmod -R a+rX "$opt_path" 2>/dev/null || true; chmod 0644 "$opt_path/codegpt.yaml" 2>/dev/null || true ;; esac
         fi
     done
