@@ -731,9 +731,9 @@ COPY --chmod=0755 agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
 COPY --chmod=0755 agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY --chmod=0644 agent/lib/common.sh /usr/local/lib/coding-agent/common.sh
 RUN chmod 0755 /usr/local/lib/coding-agent && chmod 0644 /usr/local/lib/coding-agent/common.sh
-# Comprehensive permission fix: nvim/herdr/opencode/codegpt need write/read for host_user.
-# nvim-data/nvim 76M (mason) is writable; site/parser 135M stays read-only for build speed.
-RUN chmod 0777 /opt/nvim-data 2>/dev/null || true && \
+# Comprehensive permission fix: all /opt subdirs need write for host_user (git-igitt needs /opt/git-igitt, etc).
+RUN chmod 0777 /opt 2>/dev/null || true && \
+    chmod 0777 /opt/nvim-data 2>/dev/null || true && \
     chmod -R 0777 /opt/nvim-state 2>/dev/null || true && \
     chmod -R 0777 /opt/nvim-data/nvim 2>/dev/null || true && \
     chmod -R 0777 /opt/nvim 2>/dev/null || true && \

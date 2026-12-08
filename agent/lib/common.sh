@@ -171,27 +171,26 @@ setup_host_user() {
         fi
     done
 
-    # Comprehensive permission fix for all /opt (nvim/herdr/codegpt/opencode).
-    # Image does chmod at build time, but handle volume-mounted or missed paths.
+    # Comprehensive permission fix for all /opt. Use stat (not test -w as root) to avoid false negatives.
     _need_fix=false
+    _has_other_w() { _p=$(stat -c %a "$1" 2>/dev/null || echo 000); _o=$(printf "%s" "$_p" | tail -c1); case "$_o" in 2|3|6|7) return 0 ;; *) return 1 ;; esac; }
+    _has_other_rx() { _p=$(stat -c %a "$1" 2>/dev/null || echo 000); _o=$(printf "%s" "$_p" | tail -c1); case "$_o" in 4|5|6|7) return 0 ;; *) return 1 ;; esac; }
     for p in /opt/nvim-state/nvim/shada/main.shada /opt/nvim-state/nvim/luasnip.log /opt/nvim-state/nvim/swap \
              /opt/nvim-state/nvim/backup /opt/nvim-state/nvim/undo /opt/nvim-state/nvim/view \
              /opt/nvim-state/nvim/lsp.log /opt/nvim/nvim-pack-lock.json /opt/nvim-data/nvim/neo-tree.nvim.log \
              /opt/opencode/opencode.json /opt/codegpt/codegpt.yaml; do
-        if [ -e "$p" ] && [ ! -r "$p" ] 2>/dev/null; then _need_fix=true; break; fi
-        if [ -e "$p" ] && [ ! -w "$p" ] 2>/dev/null; then
-            case "$p" in /opt/codegpt/*) continue ;; esac
-            _need_fix=true; break
-        fi
-        if [ -d "$p" ] && [ ! -w "$p" ] 2>/dev/null; then _need_fix=true; break; fi
+        if [ -e "$p" ] && ! _has_other_rx "$p" 2>/dev/null; then _need_fix=true; break; fi
+        if [ -e "$p" ] && ! _has_other_w "$p" 2>/dev/null; then case "$p" in /opt/codegpt/*) ;; *) _need_fix=true; break ;; esac; fi
     done
     for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data/nvim /opt/opencode; do
-        if [ -d "$opt_path" ] && { [ ! -r "$opt_path" ] 2>/dev/null || [ ! -x "$opt_path" ] 2>/dev/null || [ ! -w "$opt_path" ] 2>/dev/null; }; then _need_fix=true; break; fi
+        if [ -d "$opt_path" ] && ! _has_other_w "$opt_path" 2>/dev/null; then _need_fix=true; break; fi
     done
-    for opt_path in /opt/codegpt; do
-        if [ -d "$opt_path" ] && { [ ! -r "$opt_path" ] 2>/dev/null || [ ! -x "$opt_path" ] 2>/dev/null; }; then _need_fix=true; break; fi
+    for opt_path in /opt /opt/codegpt; do
+        if [ -d "$opt_path" ] && ! _has_other_rx "$opt_path" 2>/dev/null; then _need_fix=true; break; fi
     done
+    unset -f _has_other_w _has_other_rx
     if [ "$_need_fix" = true ]; then
+        chmod 0777 /opt 2>/dev/null || true
         chmod -R 0777 /opt/opencode 2>/dev/null || true
         chmod -R a+rX /opt/codegpt 2>/dev/null || true
         chmod 0644 /opt/codegpt/codegpt.yaml 2>/dev/null || true
