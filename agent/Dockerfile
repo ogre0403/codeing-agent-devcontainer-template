@@ -544,6 +544,7 @@ RUN if [ "${INSTALL_NEOVIM}" = "true" ]; then \
         git -C /opt/nvim fetch --depth 1 origin "${KICKSTART_NVIM_REF}"; \
         git -C /opt/nvim checkout --detach FETCH_HEAD; \
         rm -rf /opt/nvim/.git /opt/nvim/tests /opt/nvim/assets; \
+        chmod -R a+rX /opt/nvim 2>/dev/null || true; \
     fi
 
 COPY --from=npm-builder /npm-global/ /usr/local/
@@ -568,6 +569,7 @@ RUN if [ "${INSTALL_NEOVIM}" = "true" ]; then \
         XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall bash-language-server shfmt' +qall; \
         XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state nvim --headless +'MasonInstall yaml-language-server' +qall; \
         rm -rf /root/.npm; \
+        chmod -R 0777 /opt/nvim-data 2>/dev/null || true; \
     fi
 
 # Preinstall common treesitter parsers. When the toolchain is not requested,
@@ -589,6 +591,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         test -f /opt/nvim-data/nvim/site/parser/hcl.so; \
         test -f /opt/nvim-data/nvim/site/parser/dockerfile.so; \
         test -f /opt/nvim-data/nvim/site/parser/make.so; \
+        chmod -R 0777 /opt/nvim-data 2>/dev/null || true; \
         if [ "${INSTALL_TREESITTER_TOOLCHAIN}" != "true" ]; then \
             DEBIAN_FRONTEND=noninteractive apt-get purge -y --auto-remove gcc libc6-dev; \
         fi; \
@@ -680,6 +683,7 @@ RUN if [ "${INSTALL_CODEX}" = "true" ]; then \
         if [ -f /usr/local/bin/codex ]; then strip /usr/local/bin/codex 2>/dev/null || true; fi; \
         find /opt/codex -type d -name .git -prune -exec rm -rf {} + 2>/dev/null || true; \
         find /opt/codex -type d \( -name tests -o -name test -o -name assets -o -name voice -o -name voices \) -prune -exec rm -rf {} + 2>/dev/null || true; \
+        chmod -R a+rX /opt/codex 2>/dev/null || true; \
     fi
 
 RUN if [ "${INSTALL_OPENCODE}" = "true" ]; then \
@@ -728,22 +732,10 @@ COPY config/herdr/file-viewer.toml /opt/herdr/plugins/config/herdr-file-viewer/c
 # --- permission fix before small-file COPYs (cacheable) ----------------------
 # 目的：chmod 不依賴 agent/config 等小檔案，避免不相關檔案一改就讓整段 chmod cache 失效。
 # 做法：把目錄權限修正移到 COPY 之前，檔案權限改用 COPY --chmod 直接指定。
+# 注意：重型目錄（/opt/nvim-data, /opt/nvim-state, /opt/nvim-cache, /opt/herdr, /opt/codex, /opt/codegraph）
+# 已在各自創建層處理權限或由 common.sh 依需求逐一修復（避免 640M copy-up 膨脹 + 啟動 255s 延遲），此處僅保留輕量目錄創建。
 RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache && \
     chmod 0755 /usr/local/lib/coding-agent 2>/dev/null || true && \
-    chmod 0777 /opt 2>/dev/null || true && \
-    chmod 0777 /opt/nvim-data 2>/dev/null || true && \
-    chmod 0777 /opt/nvim-cache 2>/dev/null || true && \
-    chmod -R 0777 /opt/nvim-state 2>/dev/null || true && \
-    chmod -R 0777 /opt/nvim-data/nvim 2>/dev/null || true && \
-    chmod -R 0777 /opt/nvim 2>/dev/null || true && \
-    chmod -R 0777 /opt/herdr 2>/dev/null || true && \
-    chmod -R 0777 /opt/codex 2>/dev/null || true && \
-    chmod 0777 /opt/opencode 2>/dev/null || true && \
-    chmod 0755 /opt/codegpt 2>/dev/null || true && \
-    chmod -R 0777 /opt/opencode 2>/dev/null || true && \
-    chmod -R a+rX /opt/nvim-data 2>/dev/null || true && \
-    chmod -R a+rX /opt/codegpt /opt/nvim 2>/dev/null || true && \
-    chmod -R a+rX /opt/codegraph 2>/dev/null || true && \
     chmod 0755 /usr/local/bin/opencode /usr/local/bin/openstack 2>/dev/null || true
 
 COPY --chmod=0755 agent/entrypoint.sh /usr/local/bin/agent-entrypoint

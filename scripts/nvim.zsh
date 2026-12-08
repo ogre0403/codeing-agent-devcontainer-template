@@ -6,11 +6,18 @@ nvim() {
     return 1
   fi
 
+  local opencode_volumes=(
+    -v "${CODING_AGENT_NVIM_DATA_VOLUME:-opencode_nvim_data}:/opt/nvim-data"
+    -v "${CODING_AGENT_NVIM_STATE_VOLUME:-opencode_nvim_state}:/opt/nvim-state"
+    -v "${CODING_AGENT_NVIM_CACHE_VOLUME:-opencode_nvim_cache}:/opt/nvim-cache"
+  )
+
   if [ -z "${1:-}" ]; then
     local real_pwd
     real_pwd="$(pwd -P)" || return 1
     docker run --rm -it \
       --entrypoint /usr/local/bin/nvim-entrypoint \
+      "${opencode_volumes[@]}" \
       -v "$real_pwd:/workspace" \
       -w /workspace \
       -e WORKSPACE_FOLDER=/workspace \
@@ -42,6 +49,7 @@ nvim() {
     real_dir="$(cd -- "$target" && pwd -P)" || return 1
     docker run --rm -it \
       --entrypoint /usr/local/bin/nvim-entrypoint \
+      "${opencode_volumes[@]}" \
       -v "$real_dir:/workspace" \
       -w /workspace \
       -e WORKSPACE_FOLDER=/workspace \
@@ -61,6 +69,7 @@ nvim() {
 
   docker run --rm -it \
     --entrypoint /usr/local/bin/nvim-entrypoint \
+    "${opencode_volumes[@]}" \
     -v "$parent_dir:/workspace" \
     -w /workspace \
     -e WORKSPACE_FOLDER=/workspace \
