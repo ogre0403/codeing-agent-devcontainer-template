@@ -17,6 +17,9 @@ PORT="${HERDR_MACHINE_PORT:-2222}"
 BIND="${HERDR_MACHINE_BIND:-0.0.0.0}"
 STATE_VOLUME="${HERDR_MACHINE_STATE_VOLUME:-}"
 SSH_VOLUME="${HERDR_MACHINE_SSH_VOLUME:-}"
+NVIM_DATA_VOLUME="${HERDR_MACHINE_NVIM_DATA_VOLUME:-}"
+NVIM_STATE_VOLUME="${HERDR_MACHINE_NVIM_STATE_VOLUME:-}"
+NVIM_CACHE_VOLUME="${HERDR_MACHINE_NVIM_CACHE_VOLUME:-}"
 MACHINE_HOSTNAME="${HERDR_MACHINE_HOSTNAME:-$(hostname 2>/dev/null || true)}"
 
 # Keep in sync with coding-agent() in scripts/coding-agent.zsh so the remote
@@ -68,13 +71,15 @@ Without --authorized-key/--authorized-keys, the script uses the first existing
 file among ~/.ssh/id_ed25519.pub, ~/.ssh/id_ecdsa.pub, and ~/.ssh/id_rsa.pub.
 
 stop options:
-  --fresh                  Also delete the state and SSH host-key volumes.
+  --fresh                  Also delete the state, opencode, and SSH host-key volumes.
 
 All commands accept --name NAME to address a container other than herdr-machine.
 
 Environment variables:
   IMAGE, HERDR_MACHINE_NAME, HERDR_MACHINE_HOSTNAME, HERDR_MACHINE_PORT,
-  HERDR_MACHINE_BIND, HERDR_MACHINE_STATE_VOLUME, HERDR_MACHINE_SSH_VOLUME
+  HERDR_MACHINE_BIND, HERDR_MACHINE_STATE_VOLUME, HERDR_MACHINE_SSH_VOLUME,
+  HERDR_MACHINE_NVIM_DATA_VOLUME, HERDR_MACHINE_NVIM_STATE_VOLUME,
+  HERDR_MACHINE_NVIM_CACHE_VOLUME
 EOF
 }
 
@@ -98,6 +103,9 @@ container_running() {
 resolve_volumes() {
   [ -n "$STATE_VOLUME" ] || STATE_VOLUME="${NAME}-state"
   [ -n "$SSH_VOLUME" ] || SSH_VOLUME="${NAME}-ssh"
+  [ -n "$NVIM_DATA_VOLUME" ] || NVIM_DATA_VOLUME="opencode_nvim_data"
+  [ -n "$NVIM_STATE_VOLUME" ] || NVIM_STATE_VOLUME="opencode_nvim_state"
+  [ -n "$NVIM_CACHE_VOLUME" ] || NVIM_CACHE_VOLUME="opencode_nvim_cache"
 }
 
 host_hint() {
@@ -299,7 +307,7 @@ start() {
     docker rm -f "$NAME" >/dev/null
   fi
   if [ "$fresh" = true ]; then
-    docker volume rm "$STATE_VOLUME" "$SSH_VOLUME" >/dev/null 2>&1 || true
+    docker volume rm "$STATE_VOLUME" "$SSH_VOLUME" "$NVIM_DATA_VOLUME" "$NVIM_STATE_VOLUME" "$NVIM_CACHE_VOLUME" >/dev/null 2>&1 || true
   fi
 
   if [ "${#workspaces[@]}" -eq 0 ]; then
@@ -346,6 +354,9 @@ start() {
 
   if [ "$persist_state" = true ]; then
     run_args+=(-v "${STATE_VOLUME}:/opt/herdr")
+    run_args+=(-v "${NVIM_DATA_VOLUME}:/opt/nvim-data")
+    run_args+=(-v "${NVIM_STATE_VOLUME}:/opt/nvim-state")
+    run_args+=(-v "${NVIM_CACHE_VOLUME}:/opt/nvim-cache")
   fi
   run_args+=(-v "${SSH_VOLUME}:/etc/ssh")
   if [ "$agent_volumes" = true ]; then
@@ -405,6 +416,7 @@ Hostname:                       ${MACHINE_HOSTNAME:-$NAME}
 SSH target:                     root@${hint}:${PORT} (bound to ${BIND})
 Workspace:                      ${first_workspace}
 State volume:                   $( [ "$persist_state" = true ] && printf '%s' "$STATE_VOLUME" || printf 'disabled' )
+Opencode volumes:               $( [ "$persist_state" = true ] && printf '%s, %s, %s' "$NVIM_DATA_VOLUME" "$NVIM_STATE_VOLUME" "$NVIM_CACHE_VOLUME" || printf 'disabled' )
 SSH host-key volume:            ${SSH_VOLUME}
 Shared agent volumes:           $( [ "$agent_volumes" = true ] && printf 'enabled' || printf 'disabled' )
 User mapping:                   $( if [ "$use_host_user" = true ]; then printf 'host user %s (%s:%s) via gosu (sshd stays root)' "$host_user" "$host_uid" "$host_gid"; else printf 'root (CODING_AGENT_AS_HOST_USER not set)'; fi )
@@ -446,7 +458,7 @@ stop() {
   require_docker
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   if [ "$fresh" = true ]; then
-    docker volume rm "$STATE_VOLUME" "$SSH_VOLUME" >/dev/null 2>&1 || true
+    docker volume rm "$STATE_VOLUME" "$SSH_VOLUME" "$NVIM_DATA_VOLUME" "$NVIM_STATE_VOLUME" "$NVIM_CACHE_VOLUME" >/dev/null 2>&1 || true
     printf 'Removed container %s and its state volumes.\n' "$NAME"
   else
     printf 'Removed container %s (state volumes kept).\n' "$NAME"

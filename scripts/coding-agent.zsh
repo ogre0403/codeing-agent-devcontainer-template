@@ -153,12 +153,23 @@ coding-agent() {
     )
   fi
 
+  # opencode session 持久化：與 herdr-machine.sh 共用相同 XDG volumes，
+  # 讓 herdr-machine stop/start 後 session 仍在，且 coding-agent 能接續。
+  # 使用全域命名 opencode_nvim_*，兩邊掛同一個 volume 即可共享。
+  # 記得不可同時在兩個容器寫同一個 opencode DB，會有 SQLite 鎖衝突。
+  local opencode_volumes=(
+    -v "${CODING_AGENT_NVIM_DATA_VOLUME:-opencode_nvim_data}:/opt/nvim-data"
+    -v "${CODING_AGENT_NVIM_STATE_VOLUME:-opencode_nvim_state}:/opt/nvim-state"
+    -v "${CODING_AGENT_NVIM_CACHE_VOLUME:-opencode_nvim_cache}:/opt/nvim-cache"
+  )
+
   # 共用 container 參數（attached / detached 皆適用）
   local common_run_args=(
     --security-opt=seccomp=unconfined
     --name="$container_name"
     "${agent_home_volumes[@]}"
     "${host_env_args[@]}"
+    "${opencode_volumes[@]}"
     -v "$PWD":/workspaces/"$dir_name"
     "${workspace_mounts[@]}"
     -v /var/run/docker.sock:/var/run/docker.sock
