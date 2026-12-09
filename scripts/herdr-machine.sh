@@ -50,6 +50,11 @@ start options:
   --hostname NAME          Container hostname (default: the host's hostname).
   --port PORT              Host SSH port (default: 2222).
   --bind ADDRESS           Host address to publish on (default: 0.0.0.0).
+  --network NETWORK        Docker network to connect. Repeatable; first is
+                           primary (passed to docker run --network), rest are
+                           attached via docker network connect. Mirrors
+                           coding-agent() --network.
+  --host-network           Use host network (mutually exclusive with --network).
   --workspace DIR          Mount DIR under /workspaces/<basename>. Repeatable.
                            Default: the current directory.
   --authorized-key FILE    Authorize this SSH public key. Repeatable.
@@ -132,6 +137,8 @@ start() {
   local -a workspaces=()
   local -a key_files=()
   local -a key_literals=()
+  local -a networks=()
+  local host_network=false
   local -a run_args=()
   local -a env_names=(
     GIT_USER_NAME
@@ -244,6 +251,22 @@ start() {
         docker_socket=true
         shift
         ;;
+      --network)
+        [ "$#" -ge 2 ] || die "--network requires a network name"
+        [ -n "$2" ] || die "--network requires a network name"
+        if [ "$host_network" = true ]; then
+          die "--host-network and --network are mutually exclusive"
+        fi
+        networks+=("$2")
+        shift 2
+        ;;
+      --host-network)
+        if [ "${#networks[@]}" -gt 0 ]; then
+          die "--host-network and --network are mutually exclusive"
+        fi
+        host_network=true
+        shift
+        ;;
       -h|--help)
         usage
         exit 0
@@ -341,12 +364,21 @@ start() {
     --name "$NAME"
     --hostname "${MACHINE_HOSTNAME:-$NAME}"
     --restart unless-stopped
-    -p "${BIND}:${PORT}:22"
     --entrypoint /usr/local/bin/herdr-remote-entrypoint
     -e "SSH_AUTHORIZED_KEYS=${authorized_keys}"
     -e "WORKSPACE_FOLDER=${first_workspace}"
+    -e "HOST_PROJECT_PATH=$PWD"
     -w "$first_workspace"
   )
+  # --- network handling (mirrors coding-agent() --network / --host-network) ---
+  if [ "$host_network" = true ]; then
+    run_args+=(--network host)
+  else
+    run_args+=(-p "${BIND}:${PORT}:22")
+    if [ "${#networks[@]}" -gt 0 ]; then
+      run_args+=(--network "${networks[0]}")
+    fi
+  fi
   # Append host-user env if enabled (keeps sshd root, herdr runs as host user)
   if [ "$use_host_user" = true ]; then
     run_args+=("${host_env_args[@]}")
@@ -392,6 +424,17 @@ start() {
   run_args+=("$IMAGE")
   "${run_args[@]}" >/dev/null
 
+  # Attach to additional networks (docker run only accepts one --network).
+  if [ "$host_network" != true ] && [ "${#networks[@]}" -gt 1 ]; then
+    local extra_network
+    for extra_network in "${networks[@]:1}"; do
+      if ! docker network connect "$extra_network" "$NAME"; then
+        docker rm -f "$NAME" >/dev/null 2>&1 || true
+        die "failed to connect to network: $extra_network"
+      fi
+    done
+  fi
+
   local ready=false
   local i
   for i in $(seq 1 100); do
@@ -409,11 +452,21 @@ start() {
 
   local hint
   hint="$(host_hint)"
+  local network_display
+  if [ "$host_network" = true ]; then
+    network_display="host (host network, port publish ignored)"
+  elif [ "${#networks[@]}" -gt 0 ]; then
+    network_display="$(printf '%s, ' "${networks[@]}")"
+    network_display="${network_display%, }"
+  else
+    network_display="bridge (default)"
+  fi
   cat <<EOF
 Started Herdr machine container: ${NAME}
 Image:                          ${IMAGE}
 Hostname:                       ${MACHINE_HOSTNAME:-$NAME}
 SSH target:                     root@${hint}:${PORT} (bound to ${BIND})
+Networks:                       ${network_display}
 Workspace:                      ${first_workspace}
 State volume:                   $( [ "$persist_state" = true ] && printf '%s' "$STATE_VOLUME" || printf 'disabled' )
 Opencode volumes:               $( [ "$persist_state" = true ] && printf '%s, %s, %s' "$NVIM_DATA_VOLUME" "$NVIM_STATE_VOLUME" "$NVIM_CACHE_VOLUME" || printf 'disabled' )
