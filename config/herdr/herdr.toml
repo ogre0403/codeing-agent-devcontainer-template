@@ -75,15 +75,3 @@ key = "prefix+shift+f"
 type = "plugin_action"
 command = "herdr-file-viewer.open-file-viewer-tab"
 description = "open file viewer in tab"
-
-# Open git-graph in a split pane.
-[[keys.command]]
-key = "prefix+g"
-type = "shell"
-command = "herdr plugin action invoke open-git-graph --plugin herdr-git-graph"
-
-# Open git-graph in its own tab.
-[[keys.command]]
-key = "prefix+shift+g"
-type = "shell"
-command = "herdr plugin action invoke open-git-graph-tab --plugin herdr-git-graph"
