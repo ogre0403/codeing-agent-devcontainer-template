@@ -659,10 +659,13 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     if [ "${INSTALL_PYTHON}" = "true" ]; then \
         apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 python3-pip python3-venv && \
-        python3 -m venv /root/.venv && \
-        /root/.venv/bin/pip install "git+https://opendev.org/openstack/python-openstackclient@${OPENSTACKCLIENT_REF}" && \
-        cp /root/.venv/bin/openstack /usr/local/bin/openstack 2>/dev/null || ln -sfn /root/.venv/bin/openstack /usr/local/bin/openstack; \
+        python3 -m venv /opt/venv && \
+        /opt/venv/bin/pip install "git+https://opendev.org/openstack/python-openstackclient@${OPENSTACKCLIENT_REF}" && \
+        cp /opt/venv/bin/openstack /usr/local/bin/openstack 2>/dev/null || ln -sfn /opt/venv/bin/openstack /usr/local/bin/openstack; \
         chmod 0755 /usr/local/bin/openstack 2>/dev/null || true; \
+        chmod -R a+rX /opt/venv 2>/dev/null || true; \
+        chmod 0777 /opt/venv 2>/dev/null || true; \
+        ln -sfn /opt/venv /root/.venv 2>/dev/null || true; \
     fi
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -797,7 +800,7 @@ RUN tool_path="/root/.local/bin"; \
         fi; \
     done && \
     if [ "${INSTALL_PYTHON}" = "true" ]; then \
-        printf '%s\n' 'if [ -f /root/.venv/bin/activate ]; then . /root/.venv/bin/activate; fi' >> /root/.zprofile; \
+        printf '%s\n' 'if [ -f /opt/venv/bin/activate ]; then . /opt/venv/bin/activate; fi' >> /root/.zprofile; \
     fi
 
 # VOLUME ["/root/.local", "/root/.claude_setting", "/root/.codex"]

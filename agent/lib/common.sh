@@ -140,7 +140,6 @@ prepare_host_user() {
             sed -i "s|/root/.oh-my-zsh|$HOST_HOME/.oh-my-zsh|g" "$rcfile" 2>/dev/null || true
             sed -i "s|/root/.local|$HOST_HOME/.local|g" "$rcfile" 2>/dev/null || true
             sed -i "s|/root/.opencode|$HOST_HOME/.opencode|g" "$rcfile" 2>/dev/null || true
-            sed -i "s|/root/.venv|$HOST_HOME/.venv|g" "$rcfile" 2>/dev/null || true
         fi
     done
 
@@ -171,8 +170,10 @@ prepare_host_user() {
     mkdir -p /opt/nvim-cache 2>/dev/null || true
     chmod 0777 /opt/nvim-cache 2>/dev/null || true
     # Ensure XDG dirs for nvim/opencode are writable
-    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/herdr /opt/git-graph 2>/dev/null || true
+    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/herdr /opt/git-graph /opt/venv 2>/dev/null || true
     chmod 0777 /opt/nvim-data /opt/nvim-state /opt/nvim-cache /opt/git-graph 2>/dev/null || true
+    # /opt/venv 為共用 venv，需確保一般 user 可讀寫（pip install），避免重蹈 nvim-data 權限問題
+    if [ -d /opt/venv ]; then chmod 0777 /opt/venv 2>/dev/null || true; fi
     # /opt 本身需 0777，否則 host-user 無法在 XDG_CONFIG_HOME=/opt 下新建 git-graph 等子目錄（git-igitt 會 Permission denied）
     chmod 0777 /opt 2>/dev/null || true
 
@@ -220,7 +221,7 @@ prepare_host_user() {
         chmod 0644 /opt/nvim-state/nvim/shada/main.shada 2>/dev/null || chmod 0666 /opt/nvim-state/nvim/shada/main.shada 2>/dev/null || true
     fi
     # opencode 會在 /opt/nvim-data/opencode/log 寫檔，需一併盤點，否則切到一般 user 後會 EACCES
-    for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data /opt/nvim-data/nvim /opt/nvim-data/opencode /opt/nvim-data/opencode/log /opt/nvim-cache /opt/opencode /opt/nvim-data/rtk; do
+    for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data /opt/nvim-data/nvim /opt/nvim-data/opencode /opt/nvim-data/opencode/log /opt/nvim-cache /opt/opencode /opt/nvim-data/rtk /opt/venv; do
         if [ -d "$opt_path" ] && ! _has_other_w "$opt_path" 2>/dev/null; then
             # For /opt/herdr fallback to simple chmod if already host-owned with 770 (host-user mode intentionally uses 770)
             if [ "$opt_path" = "/opt/herdr" ] && [ "$(stat -c %u "$opt_path" 2>/dev/null || echo 0)" = "${HOST_UID:-}" ] && [ "$(stat -c %a "$opt_path" 2>/dev/null || echo 000)" = "770" ]; then
@@ -239,6 +240,7 @@ prepare_host_user() {
                 /opt/herdr) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/codex) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/opencode) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/venv) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
             esac
         fi
     done
