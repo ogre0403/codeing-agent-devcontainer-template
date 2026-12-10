@@ -10,6 +10,7 @@ coding-agent() {
   local readonly_volumes=()
   local docker_run_args=(docker run --rm -dit)
   local host_network=false
+  local no_default_workspace=false
 
   while (( $# > 0 )); do
     case "$1" in
@@ -65,6 +66,10 @@ coding-agent() {
           readonly_volumes+=("$host_path|$workspace_name")
         fi
         shift 2
+        ;;
+      --no-default-workspace|--no-workspace)
+        no_default_workspace=true
+        shift
         ;;
       *)
         print -u2 "coding-agent: unknown option: $1"
@@ -170,11 +175,8 @@ coding-agent() {
     "${agent_home_volumes[@]}"
     "${host_env_args[@]}"
     "${opencode_volumes[@]}"
-    -v "$PWD":/workspaces/"$dir_name"
     "${workspace_mounts[@]}"
     -v /var/run/docker.sock:/var/run/docker.sock
-    -w /workspaces/"$dir_name"
-    -e WORKSPACE_FOLDER=/workspaces/"$dir_name"
     -e AWS_BEARER_TOKEN_BEDROCK
     -e AZURE_OPENAI_API_KEY
     -e AZURE_COGNITIVE_SERVICES_RESOURCE_NAME
@@ -186,6 +188,40 @@ coding-agent() {
     -e GIT_ACCOUNT
     -e GIT_TOKEN
   )
+
+  if [[ "$no_default_workspace" == true ]]; then
+    if (( ${#readwrite_volumes} > 0 )); then
+      local first_workspace_name="${readwrite_volumes[1]##*|}"
+      common_run_args+=(
+        -w /workspaces/"$first_workspace_name"
+        -e WORKSPACE_FOLDER=/workspaces/"$first_workspace_name"
+      )
+    elif (( ${#readonly_volumes} > 0 )); then
+      local first_workspace_name="${readonly_volumes[1]##*|}"
+      common_run_args+=(
+        -w /workspaces/"$first_workspace_name"
+        -e WORKSPACE_FOLDER=/workspaces/"$first_workspace_name"
+      )
+    else
+      # 純遠端模式：沒有任何本地掛載，fallback 到 HOME
+      local fallback_home
+      if [[ "$use_host_user" == true ]]; then
+        fallback_home="$host_home"
+      else
+        fallback_home="/root"
+      fi
+      common_run_args+=(
+        -w "$fallback_home"
+        -e WORKSPACE_FOLDER="$fallback_home"
+      )
+    fi
+  else
+    common_run_args+=(
+      -v "$PWD":/workspaces/"$dir_name"
+      -w /workspaces/"$dir_name"
+      -e WORKSPACE_FOLDER=/workspaces/"$dir_name"
+    )
+  fi
 
   # 多網路情境：需先 detached 啟動，才能用 docker network connect 掛額外網路，
   # 再 attach。entrypoint 已加入 TTY 等待邏輯，避免 herdr 因 0x0 而直接退出。
