@@ -136,6 +136,9 @@ if [ "$INSTALL_HERDR" = "true" ]; then
   if ! XDG_CONFIG_HOME=/opt herdr plugin list 2>/dev/null | grep -Eq 'herdr-openspec|herdr-file-viewer|herdr-last|herdr-pane-id'; then
     fail "herdr plugin list did not report the bundled plugins"
   fi
+  [ -f /usr/local/share/zsh/site-functions/_herdr ] || fail "missing herdr zsh completion: /usr/local/share/zsh/site-functions/_herdr"
+  grep -q "^#compdef herdr" /usr/local/share/zsh/site-functions/_herdr || fail "herdr zsh completion is not valid"
+  zsh -c 'fpath=(/usr/local/share/zsh/site-functions $fpath); autoload -U compinit; compinit -i -d /tmp/smoke-zcompdump; whence -w _herdr | grep -q "function"' || fail "zsh cannot autoload _herdr completion"
 fi
 
 if [ "$INSTALL_RTK" = "true" ]; then

@@ -747,7 +747,11 @@ RUN if [ "${INSTALL_CODEGPT}" = "true" ]; then \
 COPY --from=herdr-plugins-builder /usr/local/bin/herdr /usr/local/bin/herdr
 COPY --from=herdr-plugins-builder /opt/herdr /opt/herdr
 
-RUN if [ "${INSTALL_HERDR}" != "true" ]; then \
+RUN if [ "${INSTALL_HERDR}" = "true" ]; then \
+        mkdir -p /usr/local/share/zsh/site-functions && \
+        /usr/local/bin/herdr completion zsh > /usr/local/share/zsh/site-functions/_herdr && \
+        chmod 0644 /usr/local/share/zsh/site-functions/_herdr; \
+    else \
         rm -f /usr/local/bin/herdr; \
         rm -rf /opt/herdr; \
     fi
