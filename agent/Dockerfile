@@ -45,6 +45,8 @@ ARG CODEGRAPH_VERSION
 ARG CODEGPT_VERSION
 ARG KICKSTART_NVIM_REF
 ARG OPENSTACKCLIENT_REF
+ARG YQ_VERSION
+ARG JQ_VERSION
 ARG INSTALL_GO
 ARG INSTALL_PYTHON
 ARG INSTALL_DOCKER_DAEMON
@@ -397,6 +399,8 @@ ARG CODEGRAPH_VERSION
 ARG CODEGPT_VERSION
 ARG KICKSTART_NVIM_REF
 ARG OPENSTACKCLIENT_REF
+ARG YQ_VERSION
+ARG JQ_VERSION
 ARG INSTALL_GO
 ARG INSTALL_PYTHON
 ARG INSTALL_DOCKER_DAEMON
@@ -430,6 +434,8 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${CODEGPT_VERSION:?CODEGPT_VERSION is required}" \
     "${KICKSTART_NVIM_REF:?KICKSTART_NVIM_REF is required}" \
     "${OPENSTACKCLIENT_REF:?OPENSTACKCLIENT_REF is required}" \
+    "${YQ_VERSION:?YQ_VERSION is required}" \
+    "${JQ_VERSION:?JQ_VERSION is required}" \
     "${INSTALL_GO:?INSTALL_GO is required}" \
     "${INSTALL_PYTHON:?INSTALL_PYTHON is required}" \
     "${INSTALL_DOCKER_DAEMON:?INSTALL_DOCKER_DAEMON is required}" \
@@ -467,6 +473,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         openssh-client \
         perl \
         procps \
+        jq \
         python3 \
         ripgrep \
         tmux \
@@ -528,6 +535,18 @@ RUN case "${TARGETARCH}" in \
     curl -fsSL "https://github.com/sharkdp/fd/releases/download/v${FD_VERSION}/fd-v${FD_VERSION}-${fd_arch}.tar.gz" \
         | tar -xz -C /usr/local/bin --strip-components=1 "fd-v${FD_VERSION}-${fd_arch}/fd" && \
     lazygit --version && glow --version && bat --version && delta --version && fzf --version && fd --version
+
+# jq (pinned binary) and yq
+RUN case "${TARGETARCH}" in \
+        amd64) yq_arch=amd64; jq_arch=amd64 ;; \
+        arm64) yq_arch=arm64; jq_arch=arm64 ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-${jq_arch}" -o /usr/local/bin/jq && \
+    chmod 0755 /usr/local/bin/jq && \
+    curl -fsSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${yq_arch}" -o /usr/local/bin/yq && \
+    chmod 0755 /usr/local/bin/yq && \
+    jq --version && yq --version
 
 # Neovim and its config. Keep the toolchain out of the final runtime image.
 RUN if [ "${INSTALL_NEOVIM}" = "true" ]; then \

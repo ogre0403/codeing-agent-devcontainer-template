@@ -158,6 +158,14 @@ variable "OPENSTACKCLIENT_REF" {
   default = "400808f8a4d55e55fc324e846a173d745400c465"
 }
 
+variable "YQ_VERSION" {
+  default = "v4.48.1"
+}
+
+variable "JQ_VERSION" {
+  default = "1.8.1"
+}
+
 # Optional feature switches. Defaults preserve the current feature set.
 variable "INSTALL_GO" {
   default = "true"
@@ -286,6 +294,8 @@ target "coding-agent" {
     CODEGPT_VERSION                  = CODEGPT_VERSION
     KICKSTART_NVIM_REF               = KICKSTART_NVIM_REF
     OPENSTACKCLIENT_REF              = OPENSTACKCLIENT_REF
+    YQ_VERSION                       = YQ_VERSION
+    JQ_VERSION                       = JQ_VERSION
     INSTALL_GO                       = INSTALL_GO
     INSTALL_PYTHON                   = INSTALL_PYTHON
     INSTALL_DOCKER_DAEMON            = INSTALL_DOCKER_DAEMON
