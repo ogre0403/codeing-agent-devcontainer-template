@@ -393,6 +393,32 @@ initialize_rtk() {
         return 0
     fi
 
+    # 當 CODING_AGENT_ZOMBIE_FIX=1 時，採用 daemon 化避免 herdr 直接持有 zombie（需搭配 docker --init 的 tini 回收）
+    # 前景 subshell 執行 setsid 後立即退出，由 entrypoint shell 同步回收中間進程，使 supervisor sh 的 PPID 為 1
+    if [ "${CODING_AGENT_ZOMBIE_FIX:-}" = "1" ]; then
+        if _is_host_user_enabled 2>/dev/null && [ -n "${HOST_USER:-}" ] && id "$HOST_USER" >/dev/null 2>&1 && command -v gosu >/dev/null 2>&1; then
+            ( setsid sh -c '
+                PAGER=cat gosu "'"$HOST_USER"'" rtk telemetry disable >/dev/null 2>&1 || true
+                PAGER=cat gosu "'"$HOST_USER"'" rtk init -g --codex >/dev/null 2>&1 || true
+                PAGER=cat gosu "'"$HOST_USER"'" rtk init -g --copilot >/dev/null 2>&1 || true
+                PAGER=cat gosu "'"$HOST_USER"'" rtk init -g --opencode --auto-patch >/dev/null 2>&1 || true
+                PAGER=cat gosu "'"$HOST_USER"'" rtk init -g --auto-patch >/dev/null 2>&1 || true
+                chmod -R 0777 /opt/nvim-data/opencode >/dev/null 2>&1 || true
+                chmod -R 0777 /opt/nvim-data/rtk >/dev/null 2>&1 || true
+            ' < /dev/null > /dev/null 2>&1 & )
+        else
+            ( setsid sh -c '
+                PAGER=cat rtk telemetry disable >/dev/null 2>&1 || true
+                PAGER=cat rtk init -g --codex >/dev/null 2>&1 || true
+                PAGER=cat rtk init -g --copilot >/dev/null 2>&1 || true
+                PAGER=cat rtk init -g --opencode --auto-patch >/dev/null 2>&1 || true
+                PAGER=cat rtk init -g --auto-patch >/dev/null 2>&1 || true
+            ' < /dev/null > /dev/null 2>&1 & )
+        fi
+        return 0
+    fi
+
+    # 原有背景化邏輯（保留給未啟用修復的 nvim/remote 等路徑）
     # Run in background to avoid blocking herdr startup (rtk can take seconds on first run)
     # 若為 host-user 模式，必須以一般 user 執行，否則會在 /opt/nvim-data/opencode 等產生 root:root 755，導致後續 opencode 以 coding-agent 寫入時 EACCES。
     if _is_host_user_enabled 2>/dev/null && [ -n "${HOST_USER:-}" ] && id "$HOST_USER" >/dev/null 2>&1 && command -v gosu >/dev/null 2>&1; then

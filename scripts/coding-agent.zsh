@@ -8,7 +8,8 @@ coding-agent() {
   local networks=()
   local readwrite_volumes=()
   local readonly_volumes=()
-  local docker_run_args=(docker run --rm -dit)
+  # 使用 --init 注入 tini 作為 PID 1，負責回收 entrypoint 背景任務（如 initialize_rtk）產生的孤兒，避免 zombie
+  local docker_run_args=(docker run --rm --init -dit)
   local host_network=false
   local no_default_workspace=false
 
@@ -187,6 +188,7 @@ coding-agent() {
     -e GIT_USER_EMAIL
     -e GIT_ACCOUNT
     -e GIT_TOKEN
+    -e CODING_AGENT_ZOMBIE_FIX=1
   )
 
   if [[ "$no_default_workspace" == true ]]; then
@@ -225,6 +227,7 @@ coding-agent() {
 
   # 多網路情境：需先 detached 啟動，才能用 docker network connect 掛額外網路，
   # 再 attach。entrypoint 已加入 TTY 等待邏輯，避免 herdr 因 0x0 而直接退出。
+  # --init 確保 entrypoint 背景化的 rtk 初始化任務（CODING_AGENT_ZOMBIE_FIX=1 時 daemon 化至 tini）能被正確回收，不殘留 zombie
   if (( ${#networks} > 1 )); then
     "${docker_run_args[@]}" \
       "${common_run_args[@]}" \
@@ -253,7 +256,8 @@ coding-agent() {
     # `docker run -dit` + `docker attach` 的 TTY size race（0x0 導致 herdr 退出）。
     # 當 CODING_AGENT_AS_HOST_USER=false 時，entrypoint 會立即啟動 herdr，
     # 此時尚未 attach，TTY 為 0x0；改用 -it 可在啟動當下就拿到正確尺寸。
-    local attached_run_args=(docker run --rm -it)
+    # --init 同上用於 zombie 回收
+    local attached_run_args=(docker run --rm --init -it)
     if [[ "$host_network" == true ]]; then
       attached_run_args+=(--network host)
     elif (( ${#networks} > 0 )); then
