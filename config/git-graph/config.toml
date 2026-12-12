@@ -1,0 +1,11 @@
+# git-igitt configuration
+# This file is managed by codeing-agent-devcontainer.
+# Location in container: /opt/git-graph/config.toml (XDG_CONFIG_HOME=/opt)
+# You can override the branch list visibility via environment variable:
+#   GIT_IGITT_SHOW_BRANCHES=0  # hide branches by default
+#   GIT_IGITT_SHOW_BRANCHES=1  # show branches (default)
+
+[ui]
+# Whether to show the branch list pane on startup.
+# Default is true (visible). Set to false to start with branches hidden (toggle with 'B').
+show_branches = true

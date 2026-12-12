@@ -1,5 +1,5 @@
 diff --git a/src/app.rs b/src/app.rs
-index 95b576d..db17ea2 100644
+index 95b576d..fe4bb5d 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -2,10 +2,11 @@ use crate::settings::AppSettings;
@@ -15,7 +15,64 @@ index 95b576d..db17ea2 100644
  use git2::{
      Commit, DiffDelta, DiffFormat, DiffHunk, DiffLine,
      DiffOptions as GDiffOptions, Oid,
-@@ -914,6 +915,7 @@ impl App {
+@@ -131,6 +132,47 @@ pub struct App {
+     pub search_term: Option<String>,
+ }
+ 
++fn default_show_branches() -> bool {
++    if let Ok(val) = std::env::var("GIT_IGITT_SHOW_BRANCHES") {
++        let lower = val.trim().to_ascii_lowercase();
++        if lower.is_empty() {
++            return true;
++        }
++        if lower == "0" || lower == "false" || lower == "no" || lower == "off" || lower == "n" {
++            return false;
++        }
++        return true;
++    }
++    // Check XDG config file
++    // We try to get config dir via XDG_CONFIG_HOME or HOME
++    let config_path = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
++        std::path::PathBuf::from(xdg).join("git-graph/config.toml")
++    } else if let Ok(home) = std::env::var("HOME") {
++        std::path::PathBuf::from(home).join(".config/git-graph/config.toml")
++    } else {
++        std::path::PathBuf::from("/opt/git-graph/config.toml")
++    };
++    if let Ok(content) = std::fs::read_to_string(&config_path) {
++        if let Ok(parsed) = content.parse::<toml::Table>() {
++            if let Some(v) = parsed.get("show_branches") {
++                if let Some(b) = v.as_bool() {
++                    return b;
++                }
++            }
++            if let Some(ui) = parsed.get("ui") {
++                if let Some(tbl) = ui.as_table() {
++                    if let Some(v) = tbl.get("show_branches") {
++                        if let Some(b) = v.as_bool() {
++                            return b;
++                        }
++                    }
++                }
++            }
++        }
++    }
++    true
++}
++
+ impl App {
+     pub fn new(
+         settings: AppSettings,
+@@ -151,7 +193,7 @@ impl App {
+             curr_branches: vec![],
+             is_fullscreen: false,
+             horizontal_split: true,
+-            show_branches: false,
++            show_branches: default_show_branches(),
+             color: true,
+             models_path,
+             error_message: None,
+@@ -914,6 +956,7 @@ impl App {
          if let Some(content) = &mut self.diff_state.content {
              content.diffs.clear();
              content.highlighted = None;
@@ -23,7 +80,7 @@ index 95b576d..db17ea2 100644
          }
      }
  
-@@ -1021,6 +1023,99 @@ impl App {
+@@ -1021,6 +1064,99 @@ impl App {
      pub fn clear_error(&mut self) {
          self.error_message = None;
      }
@@ -123,10 +180,160 @@ index 95b576d..db17ea2 100644
  }
  
  fn get_diff_files(
+diff --git a/src/main.rs b/src/main.rs
+index 812dda6..66a8850 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -444,15 +444,66 @@ fn env_from_args() -> Result<Option<Environment>, String> {
+         merge_patterns: MergePatterns::default(),
+     };
+ 
++    let show_branches = resolve_show_branches();
++
+     Ok(Some(Environment {
+         repository: repository.ok(),
+         settings,
+         app_settings,
+         model: model.map(|x| x.to_string()),
+         max_commits: commit_limit,
++        show_branches,
+     }))
+ }
+ 
++fn resolve_show_branches() -> bool {
++    // 1. Environment variable takes highest priority
++    if let Ok(val) = std::env::var("GIT_IGITT_SHOW_BRANCHES") {
++        let lower = val.trim().to_ascii_lowercase();
++        if lower.is_empty() {
++            return true;
++        }
++        // Falsy values: 0, false, no, off, n
++        if lower == "0" || lower == "false" || lower == "no" || lower == "off" || lower == "n" {
++            return false;
++        }
++        return true;
++    }
++
++    // 2. XDG config file: $XDG_CONFIG_HOME/git-graph/config.toml (or $HOME/.config/git-graph/config.toml)
++    // AppDirs with Some("git-graph") gives config_dir like /opt/git-graph (when XDG_CONFIG_HOME=/opt)
++    if let Some(app_dir) = AppDirs::new(Some("git-graph"), false).map(|d| d.config_dir) {
++        let mut config_path = app_dir;
++        config_path.push("config.toml");
++        if let Ok(content) = std::fs::read_to_string(&config_path) {
++            // Try structured toml parse for [ui] show_branches or top-level show_branches
++            // Minimal manual parse to avoid extra serde setup: look for show_branches key
++            // First try with toml crate if available, fallback to string search
++            if let Ok(parsed) = content.parse::<toml::Table>() {
++                // Check top-level
++                if let Some(v) = parsed.get("show_branches") {
++                    if let Some(b) = v.as_bool() {
++                        return b;
++                    }
++                }
++                // Check [ui] table
++                if let Some(ui) = parsed.get("ui") {
++                    if let Some(tbl) = ui.as_table() {
++                        if let Some(v) = tbl.get("show_branches") {
++                            if let Some(b) = v.as_bool() {
++                                return b;
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // 3. Default
++    true
++}
++
+ /// Context for running the application
+ struct Environment {
+     repository: Option<Repository>,
+@@ -460,6 +511,7 @@ struct Environment {
+     app_settings: AppSettings,
+     model: Option<String>,
+     max_commits: Option<usize>,
++    show_branches: bool,
+ }
+ 
+ /// Run the application
+@@ -472,6 +524,7 @@ fn run(env: Option<Environment>) -> Result<(), Box<dyn Error>> {
+     let app_settings = env.app_settings;
+     let model: Option<&str> = env.model.as_deref();
+     let max_commits = env.max_commits;
++    let initial_show_branches = env.show_branches;
+ 
+     enable_raw_mode()?;
+ 
+@@ -503,13 +556,15 @@ fn run(env: Option<Environment>) -> Result<(), Box<dyn Error>> {
+         if repository.is_shallow() {
+             None
+         } else {
+-            Some(create_app(
++            let mut created = create_app(
+                 repository,
+                 &mut settings,
+                 &app_settings,
+                 model,
+                 max_commits,
+-            )?)
++            )?;
++            created.show_branches = initial_show_branches;
++            Some(created)
+         }
+     } else {
+         None
 diff --git a/src/ui.rs b/src/ui.rs
-index b13c72d..e2a8e62 100644
+index b13c72d..a91f477 100644
 --- a/src/ui.rs
 +++ b/src/ui.rs
+@@ -8,7 +8,7 @@ use crate::widgets::graph_view::GraphView;
+ use crate::widgets::models_view::ModelListState;
+ use lazy_static::lazy_static;
+ use ratatui::layout::{Constraint, Direction, Layout, Rect};
+-use ratatui::style::{Color, Modifier, Style};
++use ratatui::style::{Color, Style};
+ use ratatui::text::{Line, Span, Text};
+ use ratatui::widgets::{
+     Block, BorderType, Borders, Clear, List, ListItem as TuiListItem,
+@@ -69,7 +69,7 @@ pub fn draw_open_repo(f: &mut Frame, dialog: &mut FileDialog) {
+ 
+     if dialog.color {
+         list = list.highlight_style(
+-            Style::default().add_modifier(Modifier::UNDERLINED),
++            Style::default().bg(Color::Green).fg(Color::White),
+         );
+     }
+ 
+@@ -219,7 +219,7 @@ fn draw_graph(f: &mut Frame, target: Rect, app: &mut App) {
+ 
+     if app.color {
+         graph = graph.highlight_style(
+-            Style::default().add_modifier(Modifier::UNDERLINED),
++            Style::default().bg(Color::Green).fg(Color::White),
+         );
+     }
+ 
+@@ -263,7 +263,7 @@ fn draw_branches(f: &mut Frame, target: Rect, app: &mut App) {
+ 
+         if color {
+             list = list.highlight_style(
+-                Style::default().add_modifier(Modifier::UNDERLINED),
++                Style::default().bg(Color::Green).fg(Color::White),
+             );
+         }
+ 
+@@ -332,7 +332,7 @@ fn draw_files(f: &mut Frame, target: Rect, app: &mut App) {
+ 
+         if color {
+             list = list.highlight_style(
+-                Style::default().add_modifier(Modifier::UNDERLINED),
++                Style::default().bg(Color::Green).fg(Color::White),
+             );
+         }
+ 
 @@ -349,13 +349,36 @@ fn draw_files(f: &mut Frame, target: Rect, app: &mut App) {
  }
  
@@ -180,6 +387,15 @@ index b13c72d..e2a8e62 100644
              let (space_old_ln, space_new_ln, empty_old_ln, empty_new_ln) =
                  if app.diff_options.line_numbers {
                      let mut max_old_ln = None;
+@@ -553,7 +578,7 @@ fn draw_models(
+ 
+     if color {
+         list = list.highlight_style(
+-            Style::default().add_modifier(Modifier::UNDERLINED),
++            Style::default().bg(Color::Green).fg(Color::White),
+         );
+     }
+ 
 @@ -577,7 +602,7 @@ fn draw_help(f: &mut Frame, target: Rect, scroll: u16) {
           Layout/panels\n  \
           \n  \
