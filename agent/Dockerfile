@@ -777,11 +777,13 @@ COPY --chmod=0755 agent/herdr-entrypoint.sh /usr/local/bin/herdr-entrypoint
 COPY --chmod=0755 agent/herdr-remote-entrypoint.sh /usr/local/bin/herdr-remote-entrypoint
 COPY --chmod=0755 agent/nvim-entrypoint.sh /usr/local/bin/nvim-entrypoint
 COPY --chmod=0755 agent/install_skills.sh /usr/local/bin/install_skills.sh
+COPY --chmod=0755 scripts/init-workspace.sh /usr/local/bin/init-workspace.sh
 COPY --chmod=0644 agent/lib/common.sh /usr/local/lib/coding-agent/common.sh
 COPY --chmod=0755 agent/git-askpass.sh /usr/local/bin/git-askpass
 COPY --chmod=0644 config/opencode/opencode.json /opt/opencode/opencode.json
 COPY --chmod=0644 config/opencode/cli.json /opt/opencode/cli.json
 COPY --chmod=0644 config/codegpt/codegpt.yaml /opt/codegpt/codegpt.yaml
+RUN ln -sf /usr/local/bin/init-workspace.sh /usr/local/bin/init-workspace
 
 # CodeGPT ignores XDG_CONFIG_HOME, so point every invocation at the managed
 # config through the `codegpt` shell alias instead of duplicating the file.

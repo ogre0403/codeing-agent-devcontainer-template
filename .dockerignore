@@ -8,3 +8,5 @@
 !config/**
 !patch/
 !patch/**
+!scripts/
+!scripts/init-workspace.sh
