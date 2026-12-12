@@ -1,5 +1,5 @@
 diff --git a/src/app.rs b/src/app.rs
-index 95b576d..fe4bb5d 100644
+index 95b576d..78417ab 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -2,10 +2,11 @@ use crate::settings::AppSettings;
@@ -15,10 +15,35 @@ index 95b576d..fe4bb5d 100644
  use git2::{
      Commit, DiffDelta, DiffFormat, DiffHunk, DiffLine,
      DiffOptions as GDiffOptions, Oid,
-@@ -131,6 +132,47 @@ pub struct App {
-     pub search_term: Option<String>,
- }
+@@ -23,6 +24,21 @@ use std::str::FromStr;
  
+ const HASH_COLOR: u8 = 11;
+ 
++pub const DEFAULT_PAGE_SIZE: u16 = 20;
++pub const PAGE_OVERLAP: u16 = 2;
++
++#[derive(Debug, Default, Clone, Copy)]
++pub struct ViewportHeights {
++    pub graph: u16,
++    pub branches: u16,
++    pub commit: u16,
++    pub files: u16,
++    pub diff: u16,
++    pub help: u16,
++    pub models: u16,
++    pub dialog: u16,
++}
++
+ #[derive(PartialEq, Eq)]
+ pub enum ActiveView {
+     Branches,
+@@ -129,6 +145,48 @@ pub struct App {
+     pub error_message: Option<String>,
+     pub diff_options: DiffOptions,
+     pub search_term: Option<String>,
++    pub viewport_heights: ViewportHeights,
++}
++
 +fn default_show_branches() -> bool {
 +    if let Ok(val) = std::env::var("GIT_IGITT_SHOW_BRANCHES") {
 +        let lower = val.trim().to_ascii_lowercase();
@@ -58,12 +83,10 @@ index 95b576d..fe4bb5d 100644
 +        }
 +    }
 +    true
-+}
-+
+ }
+ 
  impl App {
-     pub fn new(
-         settings: AppSettings,
-@@ -151,7 +193,7 @@ impl App {
+@@ -151,12 +209,13 @@ impl App {
              curr_branches: vec![],
              is_fullscreen: false,
              horizontal_split: true,
@@ -72,7 +95,134 @@ index 95b576d..fe4bb5d 100644
              color: true,
              models_path,
              error_message: None,
-@@ -914,6 +956,7 @@ impl App {
+             diff_options: DiffOptions::default(),
+             search_term: None,
++            viewport_heights: ViewportHeights::default(),
+         }
+     }
+ 
+@@ -371,6 +430,120 @@ impl App {
+         Ok((false, false))
+     }
+ 
++    pub fn page_height_for_active(&self) -> u16 {
++        let h = match self.active_view {
++            ActiveView::Graph => self.viewport_heights.graph,
++            ActiveView::Branches => self.viewport_heights.branches,
++            ActiveView::Commit => self.viewport_heights.commit,
++            ActiveView::Files => self.viewport_heights.files,
++            ActiveView::Diff => self.viewport_heights.diff,
++            ActiveView::Help(_) => self.viewport_heights.help,
++            ActiveView::Models => self.viewport_heights.models,
++            ActiveView::Search => 0,
++        };
++        if h == 0 {
++            DEFAULT_PAGE_SIZE
++        } else {
++            h.saturating_sub(PAGE_OVERLAP).max(1)
++        }
++    }
++
++    pub fn on_page_down(&mut self, page_height: u16) -> Result<(bool, bool), String> {
++        let step = if page_height == 0 {
++            DEFAULT_PAGE_SIZE
++        } else {
++            page_height
++        };
++        match self.active_view {
++            ActiveView::Graph => {
++                if self.graph_state.move_selection(step as usize, true) {
++                    return Ok((true, false));
++                }
++            }
++            ActiveView::Branches => {
++                if let Some(list) = &mut self.graph_state.branches {
++                    list.fwd(step as usize);
++                }
++            }
++            ActiveView::Help(scroll) => {
++                self.active_view = ActiveView::Help(scroll.saturating_add(step));
++            }
++            ActiveView::Commit => {
++                if let Some(content) = &mut self.commit_state.content {
++                    content.scroll = content.scroll.saturating_add(step);
++                }
++            }
++            ActiveView::Files => {
++                if let Some(content) = &mut self.commit_state.content {
++                    return Ok((false, content.diffs.fwd(step as usize)));
++                }
++            }
++            ActiveView::Diff => {
++                if let Some(content) = &mut self.diff_state.content {
++                    content.scroll = (
++                        content.scroll.0.saturating_add(step),
++                        content.scroll.1,
++                    );
++                }
++            }
++            ActiveView::Models => {
++                if let Some(state) = &mut self.models_state {
++                    state.fwd(step as usize);
++                }
++            }
++            _ => {}
++        }
++        Ok((false, false))
++    }
++
++    pub fn on_page_up(&mut self, page_height: u16) -> Result<(bool, bool), String> {
++        let step = if page_height == 0 {
++            DEFAULT_PAGE_SIZE
++        } else {
++            page_height
++        };
++        match self.active_view {
++            ActiveView::Graph => {
++                if self.graph_state.move_selection(step as usize, false) {
++                    return Ok((true, false));
++                }
++            }
++            ActiveView::Branches => {
++                if let Some(list) = &mut self.graph_state.branches {
++                    list.bwd(step as usize);
++                }
++            }
++            ActiveView::Help(scroll) => {
++                self.active_view = ActiveView::Help(scroll.saturating_sub(step));
++            }
++            ActiveView::Commit => {
++                if let Some(content) = &mut self.commit_state.content {
++                    content.scroll = content.scroll.saturating_sub(step);
++                }
++            }
++            ActiveView::Files => {
++                if let Some(content) = &mut self.commit_state.content {
++                    return Ok((false, content.diffs.bwd(step as usize)));
++                }
++            }
++            ActiveView::Diff => {
++                if let Some(content) = &mut self.diff_state.content {
++                    content.scroll = (
++                        content.scroll.0.saturating_sub(step),
++                        content.scroll.1,
++                    );
++                }
++            }
++            ActiveView::Models => {
++                if let Some(state) = &mut self.models_state {
++                    state.bwd(step as usize);
++                }
++            }
++            _ => {}
++        }
++        Ok((false, false))
++    }
++
+     pub fn on_home(&mut self) -> Result<bool, String> {
+         if let ActiveView::Graph = self.active_view {
+             if let Some(graph) = &self.graph_state.graph {
+@@ -914,6 +1087,7 @@ impl App {
          if let Some(content) = &mut self.diff_state.content {
              content.diffs.clear();
              content.highlighted = None;
@@ -80,7 +230,7 @@ index 95b576d..fe4bb5d 100644
          }
      }
  
-@@ -1021,6 +1064,99 @@ impl App {
+@@ -1021,6 +1195,99 @@ impl App {
      pub fn clear_error(&mut self) {
          self.error_message = None;
      }
@@ -180,8 +330,45 @@ index 95b576d..fe4bb5d 100644
  }
  
  fn get_diff_files(
+diff --git a/src/dialogs.rs b/src/dialogs.rs
+index 5ba89d4..fded0dc 100644
+--- a/src/dialogs.rs
++++ b/src/dialogs.rs
+@@ -13,6 +13,7 @@ pub struct FileDialog<'a> {
+     pub color: bool,
+     pub state: ListState,
+     pub previous_app: Option<App>,
++    pub viewport_height: u16,
+ }
+ 
+ impl<'a> FileDialog<'a> {
+@@ -26,6 +27,7 @@ impl<'a> FileDialog<'a> {
+             color,
+             state: ListState::default(),
+             previous_app: None,
++            viewport_height: 0,
+         })
+     }
+ 
+@@ -48,6 +50,16 @@ impl<'a> FileDialog<'a> {
+         self.state.select(Some(i));
+     }
+ 
++    pub fn on_page_down(&mut self, page_height: u16) {
++        let step = if page_height == 0 { 20 } else { page_height } as usize;
++        self.fwd(step);
++    }
++
++    pub fn on_page_up(&mut self, page_height: u16) {
++        let step = if page_height == 0 { 20 } else { page_height } as usize;
++        self.bwd(step);
++    }
++
+     pub fn on_up(&mut self, is_shift: bool) {
+         let step = if is_shift { 10 } else { 1 };
+         self.bwd(step)
 diff --git a/src/main.rs b/src/main.rs
-index 812dda6..66a8850 100644
+index 812dda6..a556c9d 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -444,15 +444,66 @@ fn env_from_args() -> Result<Option<Environment>, String> {
@@ -285,8 +472,36 @@ index 812dda6..66a8850 100644
          }
      } else {
          None
+@@ -799,6 +854,18 @@ fn run(env: Option<Environment>) -> Result<(), Box<dyn Error>> {
+                                 reload_diffs = rd;
+                                 reload_file = rf;
+                             }
++                            KeyCode::PageDown => {
++                                let ph = app.page_height_for_active();
++                                let (rd, rf) = app.on_page_down(ph)?;
++                                reload_diffs = rd;
++                                reload_file = rf;
++                            }
++                            KeyCode::PageUp => {
++                                let ph = app.page_height_for_active();
++                                let (rd, rf) = app.on_page_up(ph)?;
++                                reload_diffs = rd;
++                                reload_file = rf;
++                            }
+                             KeyCode::Home => reload_diffs = app.on_home()?,
+                             KeyCode::End => reload_diffs = app.on_end()?,
+                             KeyCode::Left => app.on_left(
+@@ -964,6 +1031,8 @@ fn run(env: Option<Environment>) -> Result<(), Box<dyn Error>> {
+                                 file_dialog.set_error("No repository to return to.\nSelect a Git rrpository or quit with Q.".to_string())
+                             }
+                         }
++                        KeyCode::PageDown => file_dialog.on_page_down(file_dialog.viewport_height),
++                        KeyCode::PageUp => file_dialog.on_page_up(file_dialog.viewport_height),
+                         KeyCode::Up => file_dialog.on_up(
+                             event.modifiers.contains(KeyModifiers::SHIFT),
+                         ),
 diff --git a/src/ui.rs b/src/ui.rs
-index b13c72d..a91f477 100644
+index b13c72d..45b1943 100644
 --- a/src/ui.rs
 +++ b/src/ui.rs
 @@ -8,7 +8,7 @@ use crate::widgets::graph_view::GraphView;
@@ -298,7 +513,7 @@ index b13c72d..a91f477 100644
  use ratatui::text::{Line, Span, Text};
  use ratatui::widgets::{
      Block, BorderType, Borders, Clear, List, ListItem as TuiListItem,
-@@ -69,7 +69,7 @@ pub fn draw_open_repo(f: &mut Frame, dialog: &mut FileDialog) {
+@@ -69,11 +69,12 @@ pub fn draw_open_repo(f: &mut Frame, dialog: &mut FileDialog) {
  
      if dialog.color {
          list = list.highlight_style(
@@ -307,7 +522,28 @@ index b13c72d..a91f477 100644
          );
      }
  
-@@ -219,7 +219,7 @@ fn draw_graph(f: &mut Frame, target: Rect, app: &mut App) {
+     f.render_stateful_widget(list, chunks[1], &mut dialog.state);
++    dialog.viewport_height = chunks[1].height;
+ 
+     if let Some(error) = &dialog.error_message {
+         draw_error_dialog(f, f.area(), error, dialog.color);
+@@ -83,6 +84,7 @@ pub fn draw_open_repo(f: &mut Frame, dialog: &mut FileDialog) {
+ pub fn draw(f: &mut Frame, app: &mut App) {
+     if let ActiveView::Help(scroll) = app.active_view {
+         draw_help(f, f.area(), scroll);
++        app.viewport_heights.help = f.area().height;
+         return;
+     }
+ 
+@@ -99,6 +101,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
+         f.render_widget(help, chunks[0]);
+ 
+         draw_models(f, chunks[1], app.color, model_state);
++        app.viewport_heights.models = chunks[1].height;
+         return;
+     }
+ 
+@@ -219,11 +222,12 @@ fn draw_graph(f: &mut Frame, target: Rect, app: &mut App) {
  
      if app.color {
          graph = graph.highlight_style(
@@ -316,7 +552,12 @@ index b13c72d..a91f477 100644
          );
      }
  
-@@ -263,7 +263,7 @@ fn draw_branches(f: &mut Frame, target: Rect, app: &mut App) {
+     f.render_stateful_widget(graph, target, &mut app.graph_state);
++    app.viewport_heights.graph = target.height;
+ }
+ 
+ fn draw_branches(f: &mut Frame, target: Rect, app: &mut App) {
+@@ -263,16 +267,18 @@ fn draw_branches(f: &mut Frame, target: Rect, app: &mut App) {
  
          if color {
              list = list.highlight_style(
@@ -325,7 +566,26 @@ index b13c72d..a91f477 100644
              );
          }
  
-@@ -332,7 +332,7 @@ fn draw_files(f: &mut Frame, target: Rect, app: &mut App) {
+         f.render_stateful_widget(list, target, &mut state.state);
++        app.viewport_heights.branches = target.height;
+     } else {
+         if app.active_view == ActiveView::Files {
+             block = block.border_type(BorderType::Thick);
+         }
+         f.render_widget(block, target);
++        app.viewport_heights.branches = target.height;
+     }
+ }
+ 
+@@ -290,6 +296,7 @@ fn draw_commit(f: &mut Frame, target: Rect, app: &mut App) {
+     let commit = CommitView::default().block(block).highlight_symbol(">");
+ 
+     f.render_stateful_widget(commit, target, &mut app.commit_state);
++    app.viewport_heights.commit = target.height;
+ }
+ 
+ fn draw_files(f: &mut Frame, target: Rect, app: &mut App) {
+@@ -332,11 +339,12 @@ fn draw_files(f: &mut Frame, target: Rect, app: &mut App) {
  
          if color {
              list = list.highlight_style(
@@ -334,7 +594,17 @@ index b13c72d..a91f477 100644
              );
          }
  
-@@ -349,13 +349,36 @@ fn draw_files(f: &mut Frame, target: Rect, app: &mut App) {
+         f.render_stateful_widget(list, target, &mut state.diffs.state);
++        app.viewport_heights.files = target.height;
+     } else {
+         let mut block = Block::default()
+             .borders(Borders::ALL)
+@@ -345,17 +353,41 @@ fn draw_files(f: &mut Frame, target: Rect, app: &mut App) {
+             block = block.border_type(BorderType::Thick);
+         }
+         f.render_widget(block, target);
++        app.viewport_heights.files = target.height;
+     }
  }
  
  fn draw_diff(f: &mut Frame, target: Rect, app: &mut App) {
@@ -376,7 +646,7 @@ index b13c72d..a91f477 100644
              DiffMode::Old => {
                  format!("Diff (old: {})", &state.compare_oid.to_string()[..7],)
              }
-@@ -378,7 +401,9 @@ fn draw_diff(f: &mut Frame, target: Rect, app: &mut App) {
+@@ -378,7 +410,9 @@ fn draw_diff(f: &mut Frame, target: Rect, app: &mut App) {
          ];
  
          let mut text = Text::from("");
@@ -387,7 +657,23 @@ index b13c72d..a91f477 100644
              let (space_old_ln, space_new_ln, empty_old_ln, empty_new_ln) =
                  if app.diff_options.line_numbers {
                      let mut max_old_ln = None;
-@@ -553,7 +578,7 @@ fn draw_models(
+@@ -492,6 +526,7 @@ fn draw_diff(f: &mut Frame, target: Rect, app: &mut App) {
+         }
+ 
+         f.render_widget(paragraph, target);
++        app.viewport_heights.diff = target.height;
+     } else {
+         let mut block = Block::default()
+             .borders(Borders::ALL)
+@@ -500,6 +535,7 @@ fn draw_diff(f: &mut Frame, target: Rect, app: &mut App) {
+             block = block.border_type(BorderType::Thick);
+         }
+         f.render_widget(block, target);
++        app.viewport_heights.diff = target.height;
+     }
+ }
+ 
+@@ -553,7 +589,7 @@ fn draw_models(
  
      if color {
          list = list.highlight_style(
@@ -396,7 +682,7 @@ index b13c72d..a91f477 100644
          );
      }
  
-@@ -577,7 +602,7 @@ fn draw_help(f: &mut Frame, target: Rect, scroll: u16) {
+@@ -577,7 +613,7 @@ fn draw_help(f: &mut Frame, target: Rect, scroll: u16) {
           Layout/panels\n  \
           \n  \
             Left/Right         Change panel\n  \
@@ -405,6 +691,14 @@ index b13c72d..a91f477 100644
             Esc                Return to default view\n  \
             L                  Toggle horizontal/vertical layout\n  \
             B                  Toggle show branch list\n  \
+@@ -586,6 +622,7 @@ fn draw_help(f: &mut Frame, target: Rect, scroll: u16) {
+          \n  \
+            Up/Down            Select / navigate / scroll\n  \
+            Shift + Up/Down    Navigate fast\n  \
++           PageUp/PageDown    Flip page\n  \
+            Home/End           Navigate to HEAD/last\n  \
+            Ctrl + Up/Down     Secondary selection (compare arbitrary commits)\n  \
+            Backspace          Clear secondary selection\n  \
 diff --git a/src/widgets/diff_view.rs b/src/widgets/diff_view.rs
 index a36062c..7418ab7 100644
 --- a/src/widgets/diff_view.rs
