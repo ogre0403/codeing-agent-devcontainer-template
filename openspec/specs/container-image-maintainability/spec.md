@@ -12,9 +12,9 @@
 
 #### Scenario: Herdr 在 builder 完成
 
-- **WHEN** 建置 runtime image
-- **THEN** runtime SHALL NOT 下載或編譯 Herdr 本體與 plugin
-- **AND** Herdr 與所有 plugin SHALL 由 builder 一次安裝後複製
+- **WHEN** 建置 runtime image（`INSTALL_HERDR=true`）
+- **THEN** runtime SHALL NOT 下載或編譯 `herdr-core`、`herdr-file-viewer` 或 `herdr-openspec`
+- **AND** `herdr-core`（含 `hc` symlink）與兩個獨立抽出的 TUI binary（`herdr-file-viewer`、`herdr-openspec`）SHALL 由 builder 完成校驗與編譯後，僅複製執行檔與設定檔至 runtime
 
 #### Scenario: Runtime 不含編譯器
 
@@ -24,18 +24,18 @@
 
 ### Requirement: Runtime 功能維持完整
 
-精簡後的 image SHALL 仍提供文件記載的開發工具與 agent，且預設建置的行為 MUST 與目前功能集一致。
+精簡後的 image SHALL 仍提供文件記載的開發工具與 agent，且預設建置的行為 MUST 與目前功能集一致（其中舊版 `herdr` TUI 與其 shell alias 由 `herdr-core` (`hc`) 及獨立抽出的 `herdr-file-viewer`、`herdr-openspec` 取代）。
 
 #### Scenario: 必要工具可用
 
 - **WHEN** 對預設 image 執行 smoke test
 - **THEN** `git`、`nvim`、`tmux`、`zsh`、`rg`、`delta`、`lazygit`、`glow`、`bat`、`fzf`、`fd` SHALL 可執行
-- **AND** `opencode`、`codex`、`claude`、`herdr`、`codegraph` SHALL 可執行
+- **AND** `opencode`、`codex`、`claude`、`herdr-core`（`hc`）、`herdr-file-viewer`、`herdr-openspec`、`codegraph` SHALL 可執行
 
 #### Scenario: Shell 設定仍生效
 
 - **WHEN** 啟動 container 並開啟 zsh 或 tmux
-- **THEN** PATH、alias、pager 與 Git 設定 SHALL 與目前行為一致
+- **THEN** PATH、alias（除已移除之舊版 `herdr` alias 外）、pager 與 Git 設定 SHALL 與目前行為一致
 - **AND** 既有 entrypoint 入口 SHALL 仍可啟動
 
 ### Requirement: 設定只有單一擁有者
@@ -76,9 +76,9 @@ Python、Go、Docker daemon 與各 agent 的安裝 SHALL 由文件記載的 buil
 
 #### Scenario: Plugin 只安裝一次
 
-- **WHEN** 建置包含 Herdr plugin 的 image
-- **THEN** 每個 plugin SHALL 只被安裝一次
-- **AND** runtime stage SHALL NOT 再次執行 plugin install
+- **WHEN** 建置啟用 `INSTALL_HERDR=true` 的 image
+- **THEN** 原 plugin 工具（`herdr-file-viewer` 與 `herdr-openspec`）與 `herdr-core` SHALL 只在 builder stage 編譯或下載一次並抽出 binary
+- **AND** runtime stage SHALL NOT 執行任何 plugin install 或重新編譯動作
 
 #### Scenario: 架構映射集中
 
