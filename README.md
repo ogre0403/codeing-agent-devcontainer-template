@@ -268,6 +268,34 @@ hc ls --all
 ./scripts/init-workspace.sh --on herdr-machine --cwd /workspaces/<project>
 ```
 
+### Shared three-tab workspace layout (`hc-tui` & `herdr-app`)
+
+`scripts/init-workspace.sh` launches the 6 managed background terminals and synchronizes the target core's shared `herdr-app` document (plus `herdr.*` terminal labels) via CAS so both `hc-tui` (TUI) and `herdr-app` (desktop GUI) display the same three-tab layout:
+
+1. **Tab 1 (`① agents`)**: horizontal split (`row`) — `opencode` (`2.0`) : `codex` (`1.0`).
+2. **Tab 2 (`② plugins+git`)**: vertical split (`column`, `2.0:1.0`) — top horizontal row (`tree` / `herdr-file-viewer` `0.76` : `openspec` `0.24`), bottom `git` (`1.0`).
+3. **Tab 3 (`③ shell`)**: single `shell` pane.
+
+Re-running `init-workspace.sh` without `--reset` is idempotent: when terminals, layout, and labels already match, it performs zero `doc.set` and zero `hc label` writes and preserves existing client overrides. You can also run `init-workspace.sh` repeatedly with different `--cwd` paths on the same `(machine, session)`—each workspace uses deterministic per-`cwd` terminal names (`<role>-<cwd_hash16>`) and its own `SharedSpace`, so multiple project workspaces coexist independently without overwriting each other.
+
+To rebuild only the target `--cwd` managed terminals and issue fresh `tb<32hex>` tab IDs that reset `hc-tui` tab-level split/ratio overrides (while keeping the same-`cwd` `sp<32hex>` space ID, space-level custom name, and all other `--cwd` workspaces intact), pass `--reset`:
+
+```shell
+./scripts/init-workspace.sh --on herdr-machine --cwd /workspaces/<project> --reset
+```
+
+To clear target-`cwd` identifiable damaged/duplicate records or directly colliding unmanaged `--name` conflicts before rebuilding that `--cwd` workspace (without deleting other healthy `--cwd` workspaces), pass `--reset --force`:
+
+```shell
+./scripts/init-workspace.sh --on herdr-machine --cwd /workspaces/<other-project> --reset --force
+```
+
+Use `--dry-run` for a zero-side-effect preview (no `hc` calls, lock files, or log files):
+
+```shell
+./scripts/init-workspace.sh --on herdr-machine --cwd /workspaces/<project> --dry-run
+```
+
 The container runs with `--restart unless-stopped`. The entrypoint starts
 `hc server`, handles `SIGTERM`/`SIGINT` with a graceful `hc server stop`, and
 monitors `hc server status --json` in the foreground (with a 15-second grace
