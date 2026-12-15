@@ -15,13 +15,11 @@ ARG GIT_VERSION
 ARG GIT_IGITT_VERSION
 ARG GIT_GRAPH_VERSION
 ARG LIBGIT2_SYS_VERSION
-ARG HERDR_VERSION
-ARG HERDR_SHA256_LINUX_X86_64
-ARG HERDR_SHA256_LINUX_AARCH64
+ARG HERDR_CORE_VERSION
+ARG HERDR_CORE_SHA256_LINUX_X86_64
+ARG HERDR_CORE_SHA256_LINUX_AARCH64
 ARG HERDR_OPENSPEC_REF
 ARG HERDR_FILE_VIEWER_REF
-ARG HERDR_LAST_REF
-ARG HERDR_PANE_ID_REF
 ARG GO_VERSION
 ARG LAZYGIT_VERSION
 ARG GLOW_VERSION
@@ -64,7 +62,6 @@ ARG INSTALL_CODEGRAPH
 ARG INSTALL_CODEGPT
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
-ARG INSTALL_SSHD
 
 # ---------------------------------------------------------------------------
 # Build stage: Git
@@ -75,13 +72,11 @@ ARG GIT_VERSION
 ARG GIT_IGITT_VERSION
 ARG GIT_GRAPH_VERSION
 ARG LIBGIT2_SYS_VERSION
-ARG HERDR_VERSION
-ARG HERDR_SHA256_LINUX_X86_64
-ARG HERDR_SHA256_LINUX_AARCH64
+ARG HERDR_CORE_VERSION
+ARG HERDR_CORE_SHA256_LINUX_X86_64
+ARG HERDR_CORE_SHA256_LINUX_AARCH64
 ARG HERDR_OPENSPEC_REF
 ARG HERDR_FILE_VIEWER_REF
-ARG HERDR_LAST_REF
-ARG HERDR_PANE_ID_REF
 ARG GO_VERSION
 ARG LAZYGIT_VERSION
 ARG GLOW_VERSION
@@ -130,11 +125,11 @@ RUN : "${GIT_VERSION:?GIT_VERSION is required; use docker buildx bake -f docker-
     "${GIT_IGITT_VERSION:?GIT_IGITT_VERSION is required}" \
     "${GIT_GRAPH_VERSION:?GIT_GRAPH_VERSION is required}" \
     "${LIBGIT2_SYS_VERSION:?LIBGIT2_SYS_VERSION is required}" \
-    "${HERDR_VERSION:?HERDR_VERSION is required}" \
+    "${HERDR_CORE_VERSION:?HERDR_CORE_VERSION is required}" \
+    "${HERDR_CORE_SHA256_LINUX_X86_64:?HERDR_CORE_SHA256_LINUX_X86_64 is required}" \
+    "${HERDR_CORE_SHA256_LINUX_AARCH64:?HERDR_CORE_SHA256_LINUX_AARCH64 is required}" \
     "${HERDR_OPENSPEC_REF:?HERDR_OPENSPEC_REF is required}" \
     "${HERDR_FILE_VIEWER_REF:?HERDR_FILE_VIEWER_REF is required}" \
-    "${HERDR_LAST_REF:?HERDR_LAST_REF is required}" \
-    "${HERDR_PANE_ID_REF:?HERDR_PANE_ID_REF is required}" \
     "${GO_VERSION:?GO_VERSION is required}" \
     "${LAZYGIT_VERSION:?LAZYGIT_VERSION is required}" \
     "${GLOW_VERSION:?GLOW_VERSION is required}" \
@@ -253,80 +248,94 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     rm -rf /tmp/git-igitt /tmp/git-igitt.tar.gz /tmp/git-igitt-delta.patch
 
 # ---------------------------------------------------------------------------
-# Build stage: Herdr and all plugins
+# Build stage: herdr-core (hc) and standalone TUI binaries
 # ---------------------------------------------------------------------------
-FROM ${RUST_HERDR_BASE} AS herdr-plugins-builder
+FROM ${RUST_HERDR_BASE} AS herdr-builder
 
 ARG TARGETARCH
-ARG HERDR_VERSION
-ARG HERDR_SHA256_LINUX_X86_64
-ARG HERDR_SHA256_LINUX_AARCH64
+ARG INSTALL_HERDR
+ARG HERDR_CORE_VERSION
+ARG HERDR_CORE_SHA256_LINUX_X86_64
+ARG HERDR_CORE_SHA256_LINUX_AARCH64
 ARG HERDR_OPENSPEC_REF
 ARG HERDR_FILE_VIEWER_REF
-ARG HERDR_LAST_REF
-ARG HERDR_PANE_ID_REF
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-RUN : "${HERDR_VERSION:?HERDR_VERSION is required}" \
-    "${HERDR_SHA256_LINUX_X86_64:?HERDR_SHA256_LINUX_X86_64 is required}" \
-    "${HERDR_SHA256_LINUX_AARCH64:?HERDR_SHA256_LINUX_AARCH64 is required}" \
+RUN : "${TARGETARCH:?TARGETARCH is required}" \
+    "${INSTALL_HERDR:?INSTALL_HERDR is required}" \
+    "${HERDR_CORE_VERSION:?HERDR_CORE_VERSION is required}" \
+    "${HERDR_CORE_SHA256_LINUX_X86_64:?HERDR_CORE_SHA256_LINUX_X86_64 is required}" \
+    "${HERDR_CORE_SHA256_LINUX_AARCH64:?HERDR_CORE_SHA256_LINUX_AARCH64 is required}" \
     "${HERDR_OPENSPEC_REF:?HERDR_OPENSPEC_REF is required}" \
-    "${HERDR_FILE_VIEWER_REF:?HERDR_FILE_VIEWER_REF is required}" \
-    "${HERDR_LAST_REF:?HERDR_LAST_REF is required}" \
-    "${HERDR_PANE_ID_REF:?HERDR_PANE_ID_REF is required}"
+    "${HERDR_FILE_VIEWER_REF:?HERDR_FILE_VIEWER_REF is required}"
+
+RUN mkdir -p /herdr-install/usr/local/bin /herdr-install/opt
+
+COPY config/herdr-core/config.toml /tmp/herdr-config/herdr-core.toml
+COPY config/herdr/file-viewer.toml /tmp/herdr-config/file-viewer.toml
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        build-essential \
-        ca-certificates \
-        curl \
-        file \
-        git \
-        pkg-config \
-        xz-utils
+    if [ "${INSTALL_HERDR}" = "true" ]; then \
+        apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            curl \
+            file \
+            git \
+            pkg-config; \
+    fi
 
-RUN case "${TARGETARCH}" in \
-        amd64) herdr_arch=x86_64; herdr_sha="${HERDR_SHA256_LINUX_X86_64}" ;; \
-        arm64) herdr_arch=aarch64; herdr_sha="${HERDR_SHA256_LINUX_AARCH64}" ;; \
-        *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
-    esac && \
-    curl -fL "https://github.com/herdrdev/herdr/releases/download/v${HERDR_VERSION}/herdr-linux-${herdr_arch}" -o /tmp/herdr && \
-    echo "${herdr_sha}  /tmp/herdr" | sha256sum -c - && \
-    install -Dm755 /tmp/herdr /usr/local/bin/herdr && \
-    strip /usr/local/bin/herdr && \
-    rm -f /tmp/herdr
+RUN if [ "${INSTALL_HERDR}" = "true" ]; then \
+        case "${TARGETARCH}" in \
+            amd64) herdr_arch=x86_64; herdr_sha="${HERDR_CORE_SHA256_LINUX_X86_64}" ;; \
+            arm64) herdr_arch=aarch64; herdr_sha="${HERDR_CORE_SHA256_LINUX_AARCH64}" ;; \
+            *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+        esac && \
+        curl -fL "https://releases.herdr.dev/core/${HERDR_CORE_VERSION}/herdr-core-linux-${herdr_arch}.tar.gz" -o /tmp/herdr-core.tar.gz && \
+        echo "${herdr_sha}  /tmp/herdr-core.tar.gz" | sha256sum -c - && \
+        mkdir -p /tmp/herdr-core-extract && \
+        tar -C /tmp/herdr-core-extract -xzf /tmp/herdr-core.tar.gz herdr-core && \
+        install -Dm755 /tmp/herdr-core-extract/herdr-core /herdr-install/usr/local/bin/herdr-core && \
+        cp -a /herdr-install/usr/local/bin/herdr-core /tmp/herdr-core.orig && \
+        if ! (strip /herdr-install/usr/local/bin/herdr-core && /herdr-install/usr/local/bin/herdr-core --version >/dev/null 2>&1); then \
+            cp -a /tmp/herdr-core.orig /herdr-install/usr/local/bin/herdr-core; \
+        fi && \
+        /herdr-install/usr/local/bin/herdr-core --version && \
+        ln -sfn herdr-core /herdr-install/usr/local/bin/hc && \
+        install -d -m 0755 /herdr-install/opt/herdr-core /herdr-install/opt/herdr-file-viewer && \
+        install -m 0644 /tmp/herdr-config/herdr-core.toml /herdr-install/opt/herdr-core/config.toml && \
+        install -m 0644 /tmp/herdr-config/file-viewer.toml /herdr-install/opt/herdr-file-viewer/config.toml && \
+        rm -rf /tmp/herdr-core.tar.gz /tmp/herdr-core-extract /tmp/herdr-core.orig; \
+    fi
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    install -d -m 0777 /opt/herdr && umask 000 && \
-    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_OPENSPEC_REF}" optioni/herdr-openspec -y && \
-    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_FILE_VIEWER_REF}" smarzban/herdr-file-viewer -y && \
-    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_LAST_REF}" lmilojevicc/herdr-last -y && \
-    XDG_CONFIG_HOME=/opt herdr plugin install --ref "${HERDR_PANE_ID_REF}" imtim/herdr-pane-id -y && \
-    chmod -R a+rX /opt/herdr 2>/dev/null || true
-
-# Verify expected plugins exist, then strip and prune checkouts.
-RUN XDG_CONFIG_HOME=/opt herdr plugin list && \
-    for plugin in herdr-openspec herdr-file-viewer herdr-last pane-id; do \
-        manifest="$(find /opt/herdr/plugins -name herdr-plugin.toml -print | grep "${plugin}" | head -n1)"; \
-        test -n "${manifest}" || { echo "herdr plugin manifest not found: ${plugin}" >&2; find /opt/herdr -name herdr-plugin.toml -print >&2; exit 1; }; \
-    done && \
-    find /opt/herdr/plugins -name herdr-plugin.toml -print | while IFS= read -r manifest; do \
-        checkout="${manifest%/herdr-plugin.toml}"; \
-        case "$checkout" in */checkout) ;; *) continue ;; esac; \
-        find "${checkout}" -type f -perm -u+x -exec sh -c 'if command -v file >/dev/null 2>&1 && file "$1" | grep -q "ELF"; then strip "$1" || true; fi' _ {} \; || true; \
-        if [ -d "${checkout}/target" ]; then \
-            find "${checkout}/target" -mindepth 1 -maxdepth 1 ! -name release -exec rm -rf {} + 2>/dev/null || true; \
-            if [ -d "${checkout}/target/release" ]; then \
-                find "${checkout}/target/release" -mindepth 1 -maxdepth 1 -type f ! -perm -111 -delete 2>/dev/null || true; \
-                find "${checkout}/target/release" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} + 2>/dev/null || true; \
-            fi; \
-        fi; \
-        rm -rf "${checkout}/.git" "${checkout}/tests" "${checkout}/test" "${checkout}/examples" "${checkout}/docs" "${checkout}/assets"; \
-    done && \
-    find /opt/herdr -type d -name .git -prune -exec rm -rf {} + 2>/dev/null || true && \
-    find /opt/herdr -type d \( -name tests -o -name test -o -name examples \) -prune -exec rm -rf {} + 2>/dev/null || true
+    if [ "${INSTALL_HERDR}" = "true" ]; then \
+        mkdir -p /tmp/herdr-openspec && \
+        git init /tmp/herdr-openspec && \
+        git -C /tmp/herdr-openspec remote add origin https://github.com/optioni/herdr-openspec.git && \
+        git -C /tmp/herdr-openspec fetch --depth 1 origin "${HERDR_OPENSPEC_REF}" && \
+        git -C /tmp/herdr-openspec checkout --detach FETCH_HEAD && \
+        cargo build --release --locked --manifest-path /tmp/herdr-openspec/Cargo.toml && \
+        install -Dm755 /tmp/herdr-openspec/target/release/herdr-openspec /herdr-install/usr/local/bin/herdr-openspec && \
+        strip /herdr-install/usr/local/bin/herdr-openspec && \
+        ldd /herdr-install/usr/local/bin/herdr-openspec && \
+        ! ldd /herdr-install/usr/local/bin/herdr-openspec | grep -q "not found" && \
+        rm -rf /tmp/herdr-openspec && \
+        mkdir -p /tmp/herdr-file-viewer && \
+        git init /tmp/herdr-file-viewer && \
+        git -C /tmp/herdr-file-viewer remote add origin https://github.com/smarzban/herdr-file-viewer.git && \
+        git -C /tmp/herdr-file-viewer fetch --depth 1 origin "${HERDR_FILE_VIEWER_REF}" && \
+        git -C /tmp/herdr-file-viewer checkout --detach FETCH_HEAD && \
+        cargo build --release --locked --manifest-path /tmp/herdr-file-viewer/Cargo.toml && \
+        install -Dm755 /tmp/herdr-file-viewer/target/release/herdr-file-viewer /herdr-install/usr/local/bin/herdr-file-viewer && \
+        strip /herdr-install/usr/local/bin/herdr-file-viewer && \
+        ldd /herdr-install/usr/local/bin/herdr-file-viewer && \
+        ! ldd /herdr-install/usr/local/bin/herdr-file-viewer | grep -q "not found" && \
+        rm -rf /tmp/herdr-file-viewer; \
+    fi && \
+    rm -rf /tmp/herdr-config
 
 # ---------------------------------------------------------------------------
 # Build stage: npm global packages
@@ -413,7 +422,6 @@ ARG INSTALL_CODEGRAPH
 ARG INSTALL_CODEGPT
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
-ARG INSTALL_SSHD
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -447,8 +455,7 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
     "${INSTALL_CODEGPT:?INSTALL_CODEGPT is required}" \
     "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}" \
-    "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}" \
-    "${INSTALL_SSHD:?INSTALL_SSHD is required}"
+    "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}"
 
 # Use a mirror for Debian package repositories.
 RUN sed -i.bak 's|^URIs: http://deb\.debian\.org/debian$|URIs: http://free.nchc.org.tw/debian|' /etc/apt/sources.list.d/*.sources
@@ -487,10 +494,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     update-locale LANG=en_US.UTF-8 2>/dev/null || true && \
     if [ "${INSTALL_TREESITTER_TOOLCHAIN}" = "true" ]; then \
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev; \
-    fi && \
-    if [ "${INSTALL_SSHD}" = "true" ]; then \
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server; \
-        rm -f /etc/ssh/ssh_host_*; \
     fi
 
 # Git compiled, stripped, and reduced in the builder stage.
@@ -742,33 +745,22 @@ RUN if [ "${INSTALL_CODEGPT}" = "true" ]; then \
         codegpt version >/dev/null; \
     fi
 
-# Install Herdr and all plugins from the builder stage; runtime never installs
-# or compiles them. The optional switch only removes the copied artifacts.
-COPY --from=herdr-plugins-builder /usr/local/bin/herdr /usr/local/bin/herdr
-COPY --from=herdr-plugins-builder /opt/herdr /opt/herdr
-
-RUN if [ "${INSTALL_HERDR}" = "true" ]; then \
-        mkdir -p /usr/local/share/zsh/site-functions && \
-        /usr/local/bin/herdr completion zsh > /usr/local/share/zsh/site-functions/_herdr && \
-        chmod 0644 /usr/local/share/zsh/site-functions/_herdr; \
-    else \
-        rm -f /usr/local/bin/herdr; \
-        rm -rf /opt/herdr; \
-    fi
+# Install herdr-core (hc), standalone TUI binaries, and their configs from the
+# builder stage. When INSTALL_HERDR != "true", /herdr-install contains only
+# empty directories so nothing leaks into any runtime layer.
+COPY --from=herdr-builder /herdr-install/ /
 
 COPY config/tmux/tmux.conf /root/.tmux.conf
-COPY config/herdr/herdr.toml /opt/herdr/config.toml
-COPY config/herdr/file-viewer.toml /opt/herdr/plugins/config/herdr-file-viewer/config.toml
 COPY config/git-graph/config.toml /opt/git-graph/config.toml
 
 # --- permission fix before small-file COPYs (cacheable) ----------------------
 # 目的：chmod 不依賴 agent/config 等小檔案，避免不相關檔案一改就讓整段 chmod cache 失效。
 # 做法：把目錄權限修正移到 COPY 之前，檔案權限改用 COPY --chmod 直接指定。
-# 注意：重型目錄（/opt/nvim-data, /opt/nvim-state, /opt/nvim-cache, /opt/herdr, /opt/codex, /opt/codegraph）
+# 注意：重型目錄（/opt/nvim-data, /opt/nvim-state, /opt/nvim-cache, /opt/codex, /opt/codegraph）
 # 已在各自創建層處理權限或由 common.sh 依需求逐一修復（避免 640M copy-up 膨脹 + 啟動 255s 延遲），此處僅保留輕量目錄創建。
 # /opt 本身需 0777，否則 host-user 無法在 /opt 下新建 git-graph 等 XDG 子目錄（git-igitt 需要 /opt/git-graph）。
-RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache /opt/git-graph && \
-    chmod 0777 /opt 2>/dev/null || true && \
+RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache /opt/git-graph /workspaces && \
+    chmod 0777 /opt /workspaces 2>/dev/null || true && \
     chmod 0777 /opt/git-graph 2>/dev/null || true && \
     chmod 0755 /usr/local/lib/coding-agent 2>/dev/null || true && \
     chmod 0755 /usr/local/bin/opencode /usr/local/bin/openstack 2>/dev/null || true
@@ -793,7 +785,6 @@ RUN if [ "${INSTALL_CODEGPT}" != "true" ]; then \
     fi
 
 ENV PATH="/root/.local/bin:${PATH}" \
-    HERDR_CONFIG_PATH="/opt/herdr/config.toml" \
     XDG_CONFIG_HOME="/opt" \
     XDG_CACHE_HOME="/opt/nvim-cache" \
     XDG_DATA_HOME="/opt/nvim-data" \
@@ -812,9 +803,6 @@ RUN tool_path="/root/.local/bin"; \
         if [ "${INSTALL_NEOVIM}" = "true" ]; then \
             printf '%s\n' "alias nvim='XDG_CACHE_HOME=/opt/nvim-cache XDG_CONFIG_HOME=/opt XDG_DATA_HOME=/opt/nvim-data XDG_STATE_HOME=/opt/nvim-state /usr/local/bin/nvim'" >> "$profile"; \
         fi; \
-        if [ "${INSTALL_HERDR}" = "true" ]; then \
-            printf '%s\n' "alias herdr='XDG_CONFIG_HOME=/opt /usr/local/bin/herdr'" >> "$profile"; \
-        fi; \
         if [ "${INSTALL_OPENCODE}" = "true" ]; then \
             printf '%s\n' "alias opencode='XDG_CONFIG_HOME=/opt opencode'" >> "$profile"; \
             printf '%s\n' "alias oc='XDG_CONFIG_HOME=/opt opencode --auto'" >> "$profile"; \
@@ -828,9 +816,11 @@ RUN tool_path="/root/.local/bin"; \
     done && \
     if [ "${INSTALL_PYTHON}" = "true" ]; then \
         printf '%s\n' 'if [ -f /opt/venv/bin/activate ]; then . /opt/venv/bin/activate; fi' >> /root/.zprofile; \
-    fi
+    fi && \
+    install -d -m 0755 /root/.oh-my-zsh/cache /root/.oh-my-zsh/cache/completions && \
+    printf '%s\n' 'if [ "$(umask)" = "0000" ] || [ "$(umask)" = "000" ]; then umask 022; fi' >> /etc/zsh/zprofile && \
+    printf '%s\n' 'TRAPTERM() { exit 143; }' >> /etc/zsh/zshrc
 
 # VOLUME ["/root/.local", "/root/.claude_setting", "/root/.codex"]
 
 ENTRYPOINT ["/usr/local/bin/herdr-entrypoint"]
-CMD ["herdr"]

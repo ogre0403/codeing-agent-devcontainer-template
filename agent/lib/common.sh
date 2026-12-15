@@ -10,10 +10,257 @@ _is_host_user_enabled() {
     esac
 }
 
+prepare_herdr_core_state() {
+    _hc_owner="${1:-}"
+    _hc_state_base="${XDG_STATE_HOME:-/opt/nvim-state}"
+    _hc_strict="${CODING_AGENT_HC_STATE_STRICT:-false}"
+
+    if ! python3 - "$_hc_state_base" "$_hc_owner" <<'PY'
+import os
+import stat
+import sys
+
+base_dir = sys.argv[1]
+owner = sys.argv[2]
+
+uid = -1
+gid = -1
+if owner and os.geteuid() == 0:
+    parts = owner.split(":", 1)
+    uid = int(parts[0])
+    gid = int(parts[1]) if len(parts) > 1 and parts[1] else uid
+
+# Open base_dir safely (reject symlink on base_dir)
+os.makedirs(base_dir, exist_ok=True)
+dir_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0)
+base_fd = os.open(base_dir, dir_flags)
+try:
+    bst = os.fstat(base_fd)
+    if not stat.S_ISDIR(bst.st_mode):
+        raise OSError(f"{base_dir} is not a directory")
+
+    try:
+        os.mkdir("herdr-core", 0o700, dir_fd=base_fd)
+    except FileExistsError:
+        pass
+
+    hc_fd = os.open("herdr-core", dir_flags, dir_fd=base_fd)
+finally:
+    os.close(base_fd)
+
+# Two-phase transactional repair using O(depth) open FDs:
+# - Phase 1 locks all directories top-down to root:root 0700 and validates every
+#   file/entry (O_NOFOLLOW, st_nlink == 1), closing each child FD immediately.
+# - Phase 2 applies ownership/modes bottom-up (fchown BEFORE fchmod), recording
+#   relative-path undo entries so any error rolls back in LIFO order (fchown
+#   BEFORE fchmod to preserve setuid/setgid/mode bits).
+dir_records = []     # (rel_tuple, is_top_or_session, dev, ino, orig_uid, orig_gid, orig_mode)
+dir_id_map = {}      # rel_tuple -> (dev, ino)
+file_undo = []       # (rel_tuple, kind, dev, ino, orig_uid, orig_gid, orig_mode)
+locked_dir_undo = [] # (rel_tuple, dev, ino, orig_uid, orig_gid, orig_mode)
+
+def open_rel_dir(rel_tuple, verify_ids: bool = False):
+    cur = os.dup(hc_fd)
+    try:
+        if verify_ids and () in dir_id_map:
+            cst = os.fstat(cur)
+            if (cst.st_dev, cst.st_ino) != dir_id_map[()]:
+                raise OSError("top-level herdr-core directory identity changed")
+        prefix = ()
+        for comp in rel_tuple:
+            nxt = os.open(comp, dir_flags, dir_fd=cur)
+            os.close(cur)
+            cur = nxt
+            prefix = prefix + (comp,)
+            if verify_ids and prefix in dir_id_map:
+                cst = os.fstat(cur)
+                if (cst.st_dev, cst.st_ino) != dir_id_map[prefix]:
+                    raise OSError(f"directory identity changed at {'/'.join(prefix)}")
+        return cur
+    except Exception:
+        os.close(cur)
+        raise
+
+def restore_rel_dir(rel_tuple, expected_dev: int, expected_ino: int, u: int, g: int, m: int) -> None:
+    dfd = open_rel_dir(rel_tuple, verify_ids=True)
+    try:
+        st = os.fstat(dfd)
+        if not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != (expected_dev, expected_ino):
+            sys.stderr.write(f"coding-agent: warning: rollback skipped for replaced directory: {'/'.join(rel_tuple) or 'herdr-core'}\n")
+            return
+        if os.geteuid() == 0:
+            os.fchown(dfd, u, g)
+        os.fchmod(dfd, m)
+    finally:
+        os.close(dfd)
+
+def restore_rel_entry(rel_tuple, kind: str, expected_dev: int, expected_ino: int, u: int, g: int, m: int) -> None:
+    parent_fd = open_rel_dir(rel_tuple[:-1], verify_ids=True)
+    name = rel_tuple[-1]
+    label = "/".join(rel_tuple)
+    try:
+        if kind == "reg":
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+            try:
+                ist = os.fstat(fd)
+                if not stat.S_ISREG(ist.st_mode) or (ist.st_dev, ist.st_ino) != (expected_dev, expected_ino) or ist.st_nlink > 1:
+                    sys.stderr.write(f"coding-agent: warning: rollback skipped for replaced or hardlinked file: {label}\n")
+                    return
+                if os.geteuid() == 0:
+                    os.fchown(fd, u, g)
+                os.fchmod(fd, m)
+            finally:
+                os.close(fd)
+        else:
+            lst = os.lstat(name, dir_fd=parent_fd)
+            if stat.S_ISLNK(lst.st_mode) or (lst.st_dev, lst.st_ino) != (expected_dev, expected_ino) or lst.st_nlink > 1:
+                sys.stderr.write(f"coding-agent: warning: rollback skipped for replaced or hardlinked entry: {label}\n")
+                return
+            if os.geteuid() == 0:
+                os.chown(name, u, g, dir_fd=parent_fd, follow_symlinks=False)
+    finally:
+        os.close(parent_fd)
+
+def phase1_lock_and_validate(dir_fd: int, rel_tuple, is_top_or_session: bool, depth: int) -> None:
+    st = os.fstat(dir_fd)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError("unexpected non-directory fd")
+
+    dev, ino = st.st_dev, st.st_ino
+    orig_uid, orig_gid, orig_mode = st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+    dir_id_map[rel_tuple] = (dev, ino)
+    # Register rollback BEFORE mutating dir_fd so even partial fchown/fchmod rolls back.
+    locked_dir_undo.append((rel_tuple, dev, ino, orig_uid, orig_gid, orig_mode))
+    if uid >= 0:
+        os.fchown(dir_fd, 0, 0)
+        os.fchmod(dir_fd, 0o700)
+    dir_records.append((rel_tuple, is_top_or_session, dev, ino, orig_uid, orig_gid, orig_mode))
+
+    for name in os.listdir(dir_fd):
+        lst = os.lstat(name, dir_fd=dir_fd)
+        if stat.S_ISLNK(lst.st_mode):
+            # Never follow or chown symlinks (avoids touching hardlinked symlink inodes).
+            continue
+        if stat.S_ISDIR(lst.st_mode):
+            sub_fd = os.open(name, dir_flags, dir_fd=dir_fd)
+            try:
+                phase1_lock_and_validate(sub_fd, rel_tuple + (name,), is_top_or_session=(depth == 0), depth=depth + 1)
+            finally:
+                os.close(sub_fd)
+        elif stat.S_ISREG(lst.st_mode):
+            item_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+            try:
+                ist = os.fstat(item_fd)
+                if not stat.S_ISREG(ist.st_mode):
+                    raise OSError(f"entry '{name}' changed type during traversal")
+                if ist.st_nlink > 1:
+                    raise OSError(f"refusing to chown hardlinked file '{name}' (st_nlink={ist.st_nlink})")
+            finally:
+                os.close(item_fd)
+        else:
+            if lst.st_nlink > 1:
+                raise OSError(f"refusing to chown hardlinked entry '{name}' (st_nlink={lst.st_nlink})")
+
+def phase2_apply() -> None:
+    # Apply child ownership while every directory is still locked root:root 0700 (O(depth) FDs).
+    if uid >= 0:
+        for rel_tuple, _is_ts, _d, _i, _ou, _og, _om in dir_records:
+            dfd = open_rel_dir(rel_tuple, verify_ids=True)
+            try:
+                for name in os.listdir(dfd):
+                    lst = os.lstat(name, dir_fd=dfd)
+                    if stat.S_ISLNK(lst.st_mode) or stat.S_ISDIR(lst.st_mode):
+                        continue
+                    if stat.S_ISREG(lst.st_mode):
+                        item_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+                        try:
+                            ist = os.fstat(item_fd)
+                            if not stat.S_ISREG(ist.st_mode) or ist.st_nlink > 1:
+                                raise OSError(f"unsafe regular file '{name}' during apply")
+                            if ist.st_uid != uid or ist.st_gid != gid:
+                                orig_m = stat.S_IMODE(ist.st_mode)
+                                file_undo.append((rel_tuple + (name,), "reg", ist.st_dev, ist.st_ino, ist.st_uid, ist.st_gid, orig_m))
+                                os.fchown(item_fd, uid, gid)
+                                os.fchmod(item_fd, orig_m)
+                        finally:
+                            os.close(item_fd)
+                    else:
+                        if lst.st_nlink > 1:
+                            raise OSError(f"unsafe entry '{name}' during apply")
+                        if lst.st_uid != uid or lst.st_gid != gid:
+                            file_undo.append((rel_tuple + (name,), "other", lst.st_dev, lst.st_ino, lst.st_uid, lst.st_gid, stat.S_IMODE(lst.st_mode)))
+                            os.chown(name, uid, gid, dir_fd=dfd, follow_symlinks=False)
+            finally:
+                os.close(dfd)
+
+    # Set final ownership & mode on directories bottom-up: fchown BEFORE fchmod so
+    # mode bits (including setgid if preserved on non-session subdirs) are never cleared.
+    for rel_tuple, is_top_or_session, _d, _i, _ou, _og, orig_mode in reversed(dir_records):
+        target_mode = 0o700 if is_top_or_session else orig_mode
+        dfd = open_rel_dir(rel_tuple, verify_ids=True)
+        try:
+            if uid >= 0:
+                os.fchown(dfd, uid, gid)
+            os.fchmod(dfd, target_mode)
+        finally:
+            os.close(dfd)
+
+try:
+    phase1_lock_and_validate(hc_fd, (), is_top_or_session=True, depth=0)
+    phase2_apply()
+except Exception:
+    # Re-lock any already-handed-back directories (verified by dev/ino) before rolling back
+    # modified entries (each verified by dev/ino + st_nlink == 1), then restore directories.
+    relocked_dirs = set()
+    if uid >= 0 and file_undo:
+        for rel_tuple, _is_ts, d, i, _ou, _og, _om in dir_records:
+            try:
+                dfd = open_rel_dir(rel_tuple, verify_ids=True)
+                try:
+                    st = os.fstat(dfd)
+                    if stat.S_ISDIR(st.st_mode) and (st.st_dev, st.st_ino) == (d, i):
+                        os.fchown(dfd, 0, 0)
+                        os.fchmod(dfd, 0o700)
+                        relocked_dirs.add(rel_tuple)
+                finally:
+                    os.close(dfd)
+            except OSError as exc:
+                sys.stderr.write(f"coding-agent: warning: rollback could not re-lock {'/'.join(rel_tuple) or 'herdr-core'}: {exc}\n")
+
+    for rel_tuple, kind, d, i, u, g, m in reversed(file_undo):
+        if kind != "reg" and rel_tuple[:-1] not in relocked_dirs:
+            sys.stderr.write(f"coding-agent: warning: rollback skipped for non-regular entry in unlocked directory: {'/'.join(rel_tuple)}\n")
+            continue
+        try:
+            restore_rel_entry(rel_tuple, kind, d, i, u, g, m)
+        except OSError as exc:
+            sys.stderr.write(f"coding-agent: warning: rollback failed for entry {'/'.join(rel_tuple)}: {exc}\n")
+    for rel_tuple, d, i, u, g, m in reversed(locked_dir_undo):
+        try:
+            restore_rel_dir(rel_tuple, d, i, u, g, m)
+        except OSError as exc:
+            sys.stderr.write(f"coding-agent: warning: rollback failed for directory {'/'.join(rel_tuple) or 'herdr-core'}: {exc}\n")
+    raise
+finally:
+    os.close(hc_fd)
+PY
+    then
+        if [ "$_hc_strict" = "true" ]; then
+            echo "coding-agent: failed to safely prepare herdr-core state directory under ${_hc_state_base}" >&2
+            unset _hc_owner _hc_state_base _hc_strict
+            return 1
+        fi
+        echo "coding-agent: warning: failed to safely prepare herdr-core state directory under ${_hc_state_base} (continuing in degraded mode)" >&2
+        unset _hc_owner _hc_state_base _hc_strict
+        return 0
+    fi
+
+    unset _hc_owner _hc_state_base _hc_strict
+    return 0
+}
+
 prepare_host_user() {
-    # Create/modify host user and fix permissions without dropping privileges.
-    # Unlike setup_host_user(), this does not re-exec via gosu — caller stays as root.
-    # Used by herdr-remote-entrypoint where sshd must remain root.
+    # Create/modify host user and fix permissions before dropping privileges via gosu.
     if ! _is_host_user_enabled; then
         return 0
     fi
@@ -23,27 +270,22 @@ prepare_host_user() {
         return 0
     fi
 
-    if [ -z "${HOST_UID:-}" ]; then
-        echo "coding-agent: CODING_AGENT_AS_HOST_USER is set but HOST_UID is empty, skipping user mapping" >&2
-        return 0
-    fi
+    # Strictly validate HOST_UID and HOST_GID: non-empty positive integers, non-zero.
+    case "${HOST_UID:-}" in
+        ''|0*|*[!0-9]*)
+            echo "coding-agent: invalid or empty HOST_UID='${HOST_UID:-}' (must be a positive non-zero integer when CODING_AGENT_AS_HOST_USER is enabled)" >&2
+            return 1
+            ;;
+    esac
+    case "${HOST_GID:-}" in
+        ''|0*|*[!0-9]*)
+            echo "coding-agent: invalid or empty HOST_GID='${HOST_GID:-}' (must be a positive non-zero integer when CODING_AGENT_AS_HOST_USER is enabled)" >&2
+            return 1
+            ;;
+    esac
 
-    # Do not create mapping for root itself.
-    if [ "$HOST_UID" = "0" ]; then
-        return 0
-    fi
-
-    HOST_GID=${HOST_GID:-$HOST_UID}
     HOST_USER=${HOST_USER:-coding-agent}
     HOST_HOME=${HOST_HOME:-/home/$HOST_USER}
-
-    # Validate numeric UID/GID.
-    case "$HOST_UID" in
-        ''|*[!0-9]*) echo "coding-agent: invalid HOST_UID: $HOST_UID" >&2; return 0 ;;
-    esac
-    case "$HOST_GID" in
-        ''|*[!0-9]*) echo "coding-agent: invalid HOST_GID: $HOST_GID" >&2; return 0 ;;
-    esac
 
     # --- handle existing UID conflict (base image has `node` with uid 1000) ---
     existing_user=$(getent passwd "$HOST_UID" | cut -d: -f1 2>/dev/null || true)
@@ -97,7 +339,7 @@ prepare_host_user() {
 
     if ! id "$HOST_USER" >/dev/null 2>&1; then
         echo "coding-agent: failed to create host user $HOST_USER ($HOST_UID:$HOST_GID)" >&2
-        return 0
+        return 1
     fi
 
     # --- docker group ---
@@ -132,6 +374,10 @@ prepare_host_user() {
     done
     if [ -d /root/.oh-my-zsh ] && [ ! -d "$HOST_HOME/.oh-my-zsh" ]; then
         cp -a /root/.oh-my-zsh "$HOST_HOME/.oh-my-zsh" 2>/dev/null || true
+    fi
+    if [ -d "$HOST_HOME/.oh-my-zsh" ]; then
+        mkdir -p "$HOST_HOME/.oh-my-zsh/cache/completions" 2>/dev/null || true
+        chmod 0755 "$HOST_HOME/.oh-my-zsh/cache" "$HOST_HOME/.oh-my-zsh/cache/completions" 2>/dev/null || true
     fi
 
     # Fix hardcoded /root paths in copied dotfiles (e.g. ZSH="/root/.oh-my-zsh" breaks when /root is 700).
@@ -170,7 +416,7 @@ prepare_host_user() {
     mkdir -p /opt/nvim-cache 2>/dev/null || true
     chmod 0777 /opt/nvim-cache 2>/dev/null || true
     # Ensure XDG dirs for nvim/opencode are writable
-    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/herdr /opt/git-graph /opt/venv 2>/dev/null || true
+    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/git-graph /opt/venv 2>/dev/null || true
     chmod 0777 /opt/nvim-data /opt/nvim-state /opt/nvim-cache /opt/git-graph 2>/dev/null || true
     # /opt/venv 為共用 venv，需確保一般 user 可讀寫（pip install），避免重蹈 nvim-data 權限問題
     if [ -d /opt/venv ]; then chmod 0777 /opt/venv 2>/dev/null || true; fi
@@ -182,7 +428,7 @@ prepare_host_user() {
     # .cache/.local 可能為 symlink 到 volume，補一次明確 chown
     chown "$HOST_UID:$HOST_GID" "$HOST_HOME/.cache" "$HOST_HOME/.local" "$HOST_HOME/.config" 2>/dev/null || true
 
-    for ws_base in /workspaces /workspace; do
+    for ws_base in /workspaces; do
         if [ -d "$ws_base" ]; then
             chown "$HOST_UID:$HOST_GID" "$ws_base" 2>/dev/null || true
             # Recursive chown for workspace contents so files created previously as root become owned by host user.
@@ -194,7 +440,7 @@ prepare_host_user() {
     done
 
     # Comprehensive permission fix for all /opt. Use stat (not test -w as root) to avoid false negatives.
-    # Optimized: only chmod paths that actually need fixing, not all-or-nothing (avoids heavy `chmod -R` on every restart when only /opt/herdr is 770).
+    # Optimized: only chmod paths that actually need fixing, not all-or-nothing.
     _has_other_w() { _p=$(stat -c %a "$1" 2>/dev/null || echo 000); _o=$(printf "%s" "$_p" | tail -c1); case "$_o" in 2|3|6|7) return 0 ;; *) return 1 ;; esac; }
     _has_other_rx() { _p=$(stat -c %a "$1" 2>/dev/null || echo 000); _o=$(printf "%s" "$_p" | tail -c1); case "$_o" in 4|5|6|7) return 0 ;; *) return 1 ;; esac; }
     for p in /opt/nvim-state/nvim/shada/main.shada /opt/nvim-state/nvim/luasnip.log \
@@ -210,34 +456,39 @@ prepare_host_user() {
         fi
         if [ -e "$p" ] && [ -d "$p" ] && ! _has_other_rx "$p" 2>/dev/null; then chmod 0777 "$p" 2>/dev/null || true; fi
     done
-    # 修復建置階段以 root 0700 產生的 /opt/nvim-state/nvim（image copy-up 到 volume）：
-    # 父目錄 /opt/nvim-state 本身是 0777，但子目錄 nvim 可能是 0700，舊邏輯只檢查父目錄會漏掉。
-    # 此處在仍為 root 時直接檢查子目錄權限並遞迴修復。
-    if [ -d /opt/nvim-state/nvim ] && ! _has_other_w /opt/nvim-state/nvim 2>/dev/null; then
-        chmod -R 0777 /opt/nvim-state 2>/dev/null || true
-    fi
+    # 修復建置階段以 root 0700 產生的 /opt/nvim-state/nvim 與 /opt/nvim-state/opencode（image copy-up 到 volume）：
+    # 嚴格限縮於 nvim 與 opencode 子目錄，絕不遞迴觸碰 /opt/nvim-state/herdr-core（須維持 0700）。
+    for _state_sub in /opt/nvim-state/nvim /opt/nvim-state/opencode; do
+        if [ -d "$_state_sub" ] && ! _has_other_w "$_state_sub" 2>/dev/null; then
+            chmod -R 0777 "$_state_sub" 2>/dev/null || true
+        fi
+    done
+    unset _state_sub
     if [ -d /opt/nvim-state/nvim/shada ] && ! _has_other_w /opt/nvim-state/nvim/shada 2>/dev/null; then
         chmod 0777 /opt/nvim-state/nvim/shada 2>/dev/null || true
         chmod 0644 /opt/nvim-state/nvim/shada/main.shada 2>/dev/null || chmod 0666 /opt/nvim-state/nvim/shada/main.shada 2>/dev/null || true
     fi
     # opencode 會在 /opt/nvim-data/opencode/log 寫檔，需一併盤點，否則切到一般 user 後會 EACCES
-    for opt_path in /opt/nvim-state /opt/herdr /opt/codex /opt/nvim /opt/nvim-data /opt/nvim-data/nvim /opt/nvim-data/opencode /opt/nvim-data/opencode/log /opt/nvim-cache /opt/opencode /opt/nvim-data/rtk /opt/venv; do
+    for opt_path in /opt/nvim-state /opt/codex /opt/nvim /opt/nvim-data /opt/nvim-data/nvim /opt/nvim-data/opencode /opt/nvim-data/opencode/log /opt/nvim-cache /opt/opencode /opt/nvim-data/rtk /opt/venv; do
         if [ -d "$opt_path" ] && ! _has_other_w "$opt_path" 2>/dev/null; then
-            # For /opt/herdr fallback to simple chmod if already host-owned with 770 (host-user mode intentionally uses 770)
-            if [ "$opt_path" = "/opt/herdr" ] && [ "$(stat -c %u "$opt_path" 2>/dev/null || echo 0)" = "${HOST_UID:-}" ] && [ "$(stat -c %a "$opt_path" 2>/dev/null || echo 000)" = "770" ]; then
-                continue
-            fi
             chmod 0777 "$opt_path" 2>/dev/null || true
-            # Only recurse for small dirs; heavy nvim dirs only if truly needed and not already 777
+            # Only recurse for small dirs; never recurse /opt/nvim-state to protect /opt/nvim-state/herdr-core
             case "$opt_path" in
                 /opt/nvim-data/nvim) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/nvim-data/opencode) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/nvim-data/opencode/log) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/nvim-data) chmod 0777 "$opt_path" 2>/dev/null || true; chmod 0777 /opt/nvim-data/opencode 2>/dev/null || true; chmod 0777 /opt/nvim-data/rtk 2>/dev/null || true ;;
-                /opt/nvim-state) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/nvim-state)
+                    chmod 0777 "$opt_path" 2>/dev/null || true
+                    for _state_sub in /opt/nvim-state/nvim /opt/nvim-state/opencode; do
+                        if [ -d "$_state_sub" ]; then
+                            chmod -R 0777 "$_state_sub" 2>/dev/null || true
+                        fi
+                    done
+                    unset _state_sub
+                    ;;
                 /opt/nvim-cache) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/nvim) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
-                /opt/herdr) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/codex) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/opencode) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/venv) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
@@ -255,16 +506,21 @@ prepare_host_user() {
         fi
     done
     unset _fix_path
-    # /opt 需檢查寫權限（git-igitt 要在 /opt/git-graph 下建檔），而 /opt/codegpt 僅需讀執行
+    # /opt 需檢查寫權限（git-igitt 要在 /opt/git-graph 下建檔），而 /opt/codegpt、/opt/herdr-core、/opt/herdr-file-viewer 僅需讀執行
     if [ -d /opt ] && ! _has_other_w /opt 2>/dev/null; then chmod 0777 /opt 2>/dev/null || true; fi
     # git-igitt/git-graph 共用 XDG_CONFIG_HOME=/opt，需確保子目錄可寫
     if [ -d /opt/git-graph ] || mkdir -p /opt/git-graph 2>/dev/null; then
         if [ -d /opt/git-graph ] && ! _has_other_w /opt/git-graph 2>/dev/null; then chmod 0777 /opt/git-graph 2>/dev/null || true; fi
     fi
-    for opt_path in /opt/codegpt; do
-        if [ -d "$opt_path" ] && ! _has_other_rx "$opt_path" 2>/dev/null; then
-            chmod 0755 "$opt_path" 2>/dev/null || true
-            case "$opt_path" in /opt/codegpt) chmod -R a+rX "$opt_path" 2>/dev/null || true; chmod 0644 "$opt_path/codegpt.yaml" 2>/dev/null || true ;; esac
+    for opt_path in /opt/codegpt /opt/herdr-core /opt/herdr-file-viewer; do
+        if [ -d "$opt_path" ]; then
+            if ! _has_other_rx "$opt_path" 2>/dev/null; then
+                chmod 0755 "$opt_path" 2>/dev/null || true
+            fi
+            chmod -R a+rX "$opt_path" 2>/dev/null || true
+            case "$opt_path" in
+                /opt/codegpt) chmod 0644 "$opt_path/codegpt.yaml" 2>/dev/null || true ;;
+            esac
         fi
     done
     unset -f _has_other_w _has_other_rx
@@ -273,7 +529,7 @@ prepare_host_user() {
     export USER="$HOST_USER"
     export LOGNAME="$HOST_USER"
 
-    # 統一 XDG 路徑：nvim/herdr 等在 host-user 下必須指向可寫的 /opt 或 $HOME，避免預設 $HOME/.cache 權限問題
+    # 統一 XDG 路徑：nvim/herdr-core 等在 host-user 下必須指向可寫的 /opt 或 $HOME，避免預設 $HOME/.cache 權限問題
     export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
     export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/opt}"
     export XDG_DATA_HOME="${XDG_DATA_HOME:-/opt/nvim-data}"
@@ -282,6 +538,11 @@ prepare_host_user() {
     mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
     chown "$HOST_UID:$HOST_GID" "$XDG_CACHE_HOME" 2>/dev/null || true
     chmod 0777 "$XDG_CACHE_HOME" 2>/dev/null || true
+
+    # Prepare herdr-core state ownership and 0700 perms as root before exec gosu.
+    if [ "${CODING_AGENT_PREPARE_HC_STATE:-false}" = "true" ]; then
+        prepare_herdr_core_state "${HOST_UID}:${HOST_GID}" || return 1
+    fi
 
     # Ensure PATH includes HOME-based bins (mirrors Dockerfile logic for /root).
     case ":$PATH:" in
@@ -306,18 +567,15 @@ setup_host_user() {
     if ! _is_host_user_enabled; then
         return 0
     fi
-    prepare_host_user "$@"
+    prepare_host_user "$@" || return 1
 
-    # If prepare_host_user set HOME/USER, we are still root — now drop privileges.
+    # If prepare_host_user succeeded and we are still root, drop privileges.
     if [ "$(id -u)" = "0" ] && [ -n "${HOST_USER:-}" ] && id "$HOST_USER" >/dev/null 2>&1; then
-        if [ "${CODING_AGENT_KEEP_ROOT:-}" = "true" ]; then
-            return 0
-        fi
         if command -v gosu >/dev/null 2>&1; then
             exec gosu "$HOST_USER" "$0" "$@"
         else
             echo "coding-agent: gosu not found, cannot drop to host user" >&2
-            return 0
+            return 1
         fi
     fi
 }
@@ -325,10 +583,20 @@ setup_host_user() {
 common_init() {
     # Preserve entrypoint arguments for potential re-exec.
     # setup_host_user will exec gosu if mapping is requested, never returning.
-    setup_host_user "$@"
+    setup_host_user "$@" || return 1
+
+    # When staying as root (non-host-user mode) or running directly as non-root
+    # without host-user mapping, prepare herdr-core state here if requested.
+    if [ "${CODING_AGENT_PREPARE_HC_STATE:-false}" = "true" ]; then
+        if [ "$(id -u)" = "0" ]; then
+            prepare_herdr_core_state "0:0" || return 1
+        elif ! _is_host_user_enabled; then
+            prepare_herdr_core_state "" || return 1
+        fi
+    fi
 
     export TERM="${TERM:-xterm-256color}"
-    export WORKSPACE_FOLDER="${WORKSPACE_FOLDER:-/workspace}"
+    export WORKSPACE_FOLDER="${WORKSPACE_FOLDER:-/workspaces}"
 
     # Use $HOME (which may have been rewritten by setup_host_user) instead of hardcoded /root.
     _home="${HOME:-/root}"
@@ -367,7 +635,6 @@ common_init() {
     configure_git_identity
     configure_git_credentials
     initialize_rtk
-    patch_herdr_wrapper
 }
 
 configure_git_identity() {
@@ -393,10 +660,10 @@ initialize_rtk() {
         return 0
     fi
 
-    # 當 CODING_AGENT_ZOMBIE_FIX=1 時，採用 daemon 化避免 herdr 直接持有 zombie（需搭配 docker --init 的 tini 回收）
+    # 當 CODING_AGENT_ZOMBIE_FIX=1 時，採用 daemon 化避免前景主進程直接持有 zombie（需搭配 docker --init 的 tini 回收）
     # 前景 subshell 執行 setsid 後立即退出，由 entrypoint shell 同步回收中間進程，使 supervisor sh 的 PPID 為 1
     if [ "${CODING_AGENT_ZOMBIE_FIX:-}" = "1" ]; then
-        if _is_host_user_enabled 2>/dev/null && [ -n "${HOST_USER:-}" ] && id "$HOST_USER" >/dev/null 2>&1 && command -v gosu >/dev/null 2>&1; then
+        if [ "$(id -u)" = "0" ] && _is_host_user_enabled 2>/dev/null && [ -n "${HOST_USER:-}" ] && id "$HOST_USER" >/dev/null 2>&1 && command -v gosu >/dev/null 2>&1; then
             ( setsid sh -c '
                 PAGER=cat gosu "'"$HOST_USER"'" rtk telemetry disable >/dev/null 2>&1 || true
                 PAGER=cat gosu "'"$HOST_USER"'" rtk init -g --codex >/dev/null 2>&1 || true
@@ -419,9 +686,8 @@ initialize_rtk() {
     fi
 
     # 原有背景化邏輯（保留給未啟用修復的 nvim/remote 等路徑）
-    # Run in background to avoid blocking herdr startup (rtk can take seconds on first run)
-    # 若為 host-user 模式，必須以一般 user 執行，否則會在 /opt/nvim-data/opencode 等產生 root:root 755，導致後續 opencode 以 coding-agent 寫入時 EACCES。
-    if _is_host_user_enabled 2>/dev/null && [ -n "${HOST_USER:-}" ] && id "$HOST_USER" >/dev/null 2>&1 && command -v gosu >/dev/null 2>&1; then
+    # Run in background to avoid blocking entrypoint startup (rtk can take seconds on first run)
+    if [ "$(id -u)" = "0" ] && _is_host_user_enabled 2>/dev/null && [ -n "${HOST_USER:-}" ] && id "$HOST_USER" >/dev/null 2>&1 && command -v gosu >/dev/null 2>&1; then
         (
             PAGER=cat gosu "$HOST_USER" rtk telemetry disable >/dev/null 2>&1 || true
             PAGER=cat gosu "$HOST_USER" rtk init -g --codex >/dev/null 2>&1 || true
@@ -442,28 +708,4 @@ initialize_rtk() {
         ) >/dev/null 2>&1 &
     fi
     disown 2>/dev/null || true
-}
-
-patch_herdr_wrapper() {
-    # A volume-mounted wrapper at $HOME/.local/bin/herdr (created by `rtk init`)
-    # may unconditionally overwrite XDG_CONFIG_HOME/HERDR_CONFIG_PATH, breaking
-    # the /opt/herdr socket contract. Patch it to be conditional if needed.
-    _home="${HOME:-/root}"
-    for base in "$_home" /root; do
-        wrapper="$base/.local/bin/herdr"
-        if [ -f "$wrapper" ]; then
-            if grep -q 'export XDG_CONFIG_HOME="$HOME/.config"' "$wrapper" 2>/dev/null; then
-                cat > "$wrapper" <<'WRAPPER_EOF'
-#!/bin/sh
-export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-export HERDR_CONFIG_PATH="${HERDR_CONFIG_PATH:-$HOME/.config/herdr/config.toml}"
-if [ -n "${HERDR_SOCKET_PATH:-}" ]; then
-    export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-$HOME/.config/herdr/herdr.sock}"
-fi
-exec /usr/local/bin/herdr "$@"
-WRAPPER_EOF
-                chmod 0755 "$wrapper" 2>/dev/null || true
-            fi
-        fi
-    done
 }

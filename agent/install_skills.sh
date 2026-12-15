@@ -2,7 +2,7 @@
 
 set -eu
 
-# .NET apps (herdr, officecli) require ICU. The image should ship libicu76, but
+# .NET apps (officecli) require ICU. The image should ship libicu76, but
 # fall back to invariant mode so already-built images without the fix still work.
 if ! ldconfig -p 2>/dev/null | grep -q libicu; then
     if [ ! -e /usr/lib/x86_64-linux-gnu/libicuuc.so.76 ] && [ ! -e /usr/lib/aarch64-linux-gnu/libicuuc.so.76 ] && [ ! -e /usr/lib/libicuuc.so* ]; then
@@ -28,9 +28,21 @@ rm -rf "$tmp"
 # Install officecli skill
 officecli install
 
-# Install Herdr skill from the bundled skill file
-mkdir -p ~/.agents/skills/herdr
-herdr --skill > ~/.agents/skills/herdr/SKILL.md
+# Install herdr-core skill atomically via same-filesystem temp file when hc is available
+if command -v hc >/dev/null 2>&1; then
+    hc_skill_dir="${HOME}/.agents/skills/herdr-core"
+    mkdir -p "$hc_skill_dir"
+    tmp_hc_skill="$(mktemp "${hc_skill_dir}/.SKILL.md.XXXXXX")"
+    if hc --skill > "$tmp_hc_skill" && [ -s "$tmp_hc_skill" ]; then
+        mv -f "$tmp_hc_skill" "${hc_skill_dir}/SKILL.md"
+        rm -rf "${HOME}/.agents/skills/herdr"
+    else
+        rm -f "$tmp_hc_skill"
+        echo "install_skills: warning: hc --skill failed or returned empty output; skipping herdr-core skill" >&2
+    fi
+else
+    echo "install_skills: hc not found; skipping herdr-core skill" >&2
+fi
 
 # Install ELI5 (Explain Like I Am 5)
 #

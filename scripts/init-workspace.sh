@@ -1,1785 +1,1261 @@
 #!/usr/bin/env bash
-# init-workspace.sh — 初始化 Herdr workspace 為三 tab 佈局
+# init-workspace.sh — 初始化 herdr-core (hc 0.1.23) 標準具名背景 terminals
 #
-# 需求:
-#   Tab1: 左右兩個 agent (左:右 = 2:1)
-#     - 左: opencode --auto
-#     - 右: codex  --dangerously-bypass-approvals-and-sandbox
-#   Tab2: 上二下一個 panel (共 3 pane, 上:下 = 2:1)
-#     - 上左: herdr tree view plugin  (herdr-file-viewer)
-#     - 上右: herdr openspec plugin   (herdr-openspec)
-#     - 下:   shell 執行 git-igitt (相容 git-igtii 拼字)
-#   Tab3: 普通 shell
+# 管理 6 個具名背景 terminals（皆附帶 managed_by=init-workspace、role、workspace_cwd labels）：
+#   1. opencode    — opencode --auto
+#   2. codex       — codex --dangerously-bypass-approvals-and-sandbox
+#   3. file-viewer — herdr-file-viewer（直接讀取 $XDG_CONFIG_HOME/herdr-file-viewer/config.toml）
+#   4. openspec    — herdr-openspec ui（可依目標 cwd 自動開啟第一個 active change 的 tasks 分頁）
+#   5. git         — 依序嘗試 git-igitt / git-igtii / git-graph
+#   6. shell       — 無 argv 啟動，套用 Core config.toml 的 shell 設定（/bin/zsh -l）
 #
-# 呼叫者脫離（Detached 卸載）保證:
-#   腳本可在 workspace 任意 tab 的任意 shell 執行（包含即將被關閉或內容被覆蓋的 pane），
-#   當偵測到呼叫者 pane 處於危險（待關閉集合或錨點將被 pane run / plugin pane open 內容覆蓋）
-#   時，會以 Detached 卸載 方式將重建邏輯移至安全的背景 session（setsid）執行，
-#   原呼叫者立即返回並提示追蹤日誌，剩餘流程在安全載體中持續至完成。
-#   此機制透過 HERDR_PANE_ID 優先偵測呼叫者，fallback 以 pane list 推斷，
-#   無法可靠推斷時採保守策略視為危險。
-#
-# herdr-file-viewer 設定注入:
-#   當以二進位直跑 herdr-file-viewer 時，會先以 `herdr plugin config-dir herdr-file-viewer`
-#   取得設定目錄並以 HERDR_PLUGIN_CONFIG_DIR 環境變數注入後執行，確保讀取
-#   /opt/herdr/plugins/config/herdr-file-viewer/config.toml 的 baseline、syntax 等設定。
-#   若以 `herdr plugin pane open` 啟動則由 Herdr 自動注入該變數。
-#
-# 用法:
-#   ./scripts/init-workspace.sh              # 以目前 workspace 為目標
-#   ./scripts/init-workspace.sh --workspace w1
-#   ./scripts/init-workspace.sh --reset      # 先清理現有 tab 再重建
-#   ./scripts/init-workspace.sh --dry-run    # 只印出將執行的動作
-#
-# 並發與冪等:
-#   以 flock /tmp/init-workspace.lock 序列化，支援原子 mkdir fallback；
-#   多次執行結果一致（數量/label/ratio/內容），pane_id 允許變更。
-#
+# 特性：
+#   - 整組零變更預檢 + 兩階段重建（階段一清除、階段二建立）+ 分離式本機逾時對帳
+#   - 單進程持鎖（FD 9，flock / python3 fcntl.flock 共用鎖檔，子程序關 FD 9）
+#   - 跨平台單調時鐘絕對截止時間逾時包裝（不依賴 GNU timeout）
+#   - 完全無副作用的 --dry-run（零呼叫 hc，優先於 agent 靜默模式）
+
 set -euo pipefail
 
-HERDR_BIN="${HERDR_BIN_PATH:-herdr}"
-WORKSPACE=""
-RESET=false
-DRY_RUN=false
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
+ORIG_ARGV=("$@")
+
+HC_BIN="${HC_BIN_PATH:-hc}"
+ORIG_HC_SESSION="${HC_SESSION:-default}"
+TARGET_SESSION=""
+MACHINE=""
 CWD="$PWD"
+RESET=false
+FORCE=false
+DRY_RUN=false
 OPENSPEC_AUTO_OPEN="${OPENSPEC_AUTO_OPEN:-true}"
 OPENSPEC_TASKS_TAB="${OPENSPEC_TASKS_TAB:-4}"
-# 內部 Detached 旗標（不顯示於 usage，僅供 --internal-detached 使用）
-_INTERNAL_DETACHED=false
-# 由 setsid 背景任務設定，標記已處於安全載體，跳過二次卸載檢查
-# _INIT_WORKSPACE_DETACHED 在 Detached 子進程內為 1，透過 env -u 隔離避免洩漏至新創 pane
-_SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/$(basename "${BASH_SOURCE[0]}" 2>/dev/null || echo "init-workspace.sh")"
-if [[ ! -f "$_SCRIPT_PATH" ]]; then
-  _SCRIPT_PATH="$0"
-fi
+LOCK_TIMEOUT="${INIT_WORKSPACE_LOCK_TIMEOUT:-30}"
 
 usage() {
   cat <<'EOF'
 Usage: init-workspace.sh [options]
 
 Options:
-  --workspace ID   指定 workspace ID (預設: 自動偵測目前 workspace)
-  --cwd PATH       新 pane 的工作目錄 (預設: $PWD)
-  --reset          先關閉多餘的 tab/pane 再重建 (destructive)
-  --dry-run        只顯示將執行的 herdr 指令，不實際執行
-  --no-openspec-auto-open  不自動打開 openspec 的第一個 active change 的 tasks 分頁
-  --openspec-tasks-tab N   指定 tasks 分頁的數字鍵 (預設: 4)
-  -h, --help       顯示此說明
-
-呼叫者脫離（Detached 卸載）:
-  腳本可在任意 pane 執行，當呼叫者 pane 即將被關閉或內容將被覆蓋時，
-  會自動 Detached 卸載 至背景安全載體執行，確保完整重建。
-  追蹤日誌位於 /tmp/init-workspace-detached-<pid>.log，
-  透過 HERDR_PANE_ID 偵測呼叫者，設定注入 HERDR_PLUGIN_CONFIG_DIR 讀取 config.toml。
+  --cwd PATH               目標工作目錄（預設: $PWD）
+  --on MACHINE             在已加入的遠端 herdr-core 機器上初始化（見 `hc machine ls`）
+  --session NAME           切換本機 herdr-core session（透過 HC_SESSION 環境變數）
+  --reset                  重建同 cwd 受管 terminals（搭配 --force 可清除跨 cwd/非受管衝突）
+  --force                  僅可搭配 --reset 使用；單獨使用回傳退出碼 2
+  --dry-run                完全無副作用的條件式預覽（零呼叫 hc）
+  --no-openspec-auto-open  停用 openspec 自動開啟第一個 active change 的 tasks 分頁
+  --openspec-tasks-tab N   指定 openspec tasks 分頁數字鍵（預設: 4）
+  -h, --help               顯示此說明
 
 Examples:
   ./scripts/init-workspace.sh
+  ./scripts/init-workspace.sh --cwd /workspaces/demo
   ./scripts/init-workspace.sh --reset
-  ./scripts/init-workspace.sh --workspace w1 --cwd /workspaces/myproj
-  ./scripts/init-workspace.sh --no-openspec-auto-open
-  OPENSPEC_TASKS_TAB=5 ./scripts/init-workspace.sh
+  ./scripts/init-workspace.sh --reset --force --cwd /workspaces/other
+  ./scripts/init-workspace.sh --on box --cwd /workspaces/demo
+  ./scripts/init-workspace.sh --session dev --dry-run
 EOF
 }
 
-# 解析參數（含隱藏的 --internal-detached）
-ORIG_ARGS=("$@")
-while [[ $# -gt 0 ]]; do
+while [ "$#" -gt 0 ]; do
   case "$1" in
-    --workspace) WORKSPACE="$2"; shift 2 ;;
-    --cwd)       CWD="$2"; shift 2 ;;
-    --reset)     RESET=true; shift ;;
-    --dry-run)   DRY_RUN=true; shift ;;
-    --no-openspec-auto-open) OPENSPEC_AUTO_OPEN=false; shift ;;
-    --openspec-tasks-tab) OPENSPEC_TASKS_TAB="$2"; shift 2 ;;
-    --internal-detached) _INTERNAL_DETACHED=true; shift ;;
-    -h|--help)   usage; exit 0 ;;
-    --) shift; break ;;
-    *) echo "未知參數: $1" >&2; usage >&2; exit 2 ;;
+    --cwd)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "錯誤: --cwd 需要指定路徑" >&2
+        usage >&2
+        exit 2
+      fi
+      CWD="$2"
+      shift 2
+      ;;
+    --on)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "錯誤: --on 需要指定機器名稱" >&2
+        usage >&2
+        exit 2
+      fi
+      MACHINE="$2"
+      shift 2
+      ;;
+    --session)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "錯誤: --session 需要指定 session 名稱" >&2
+        usage >&2
+        exit 2
+      fi
+      TARGET_SESSION="$2"
+      shift 2
+      ;;
+    --reset)
+      RESET=true
+      shift
+      ;;
+    --force)
+      FORCE=true
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=true
+      shift
+      ;;
+    --no-openspec-auto-open)
+      OPENSPEC_AUTO_OPEN=false
+      shift
+      ;;
+    --openspec-tasks-tab)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "錯誤: --openspec-tasks-tab 需要指定分頁鍵" >&2
+        usage >&2
+        exit 2
+      fi
+      OPENSPEC_TASKS_TAB="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      echo "未知參數: $1" >&2
+      usage >&2
+      exit 2
+      ;;
   esac
 done
 
-# 若在 agent 內執行，靜默處理但 dry-run 優先顯示預覽
-# 呼叫者脫離（Detached 卸載）與 agent 靜默的日誌皆需避免併發覆蓋
-if [[ "${AGENT:-}" == "1" || -n "${AI_AGENT:-}" ]] || ps -o comm= -p $PPID 2>/dev/null | grep -qE "opencode|codex|claude"; then
-  _AGENT_TS="$(date +%s%N 2>/dev/null || date +%s)"
-  _AGENT_LOG="/tmp/init-workspace-agent-${_AGENT_TS}.log"
-  if $DRY_RUN; then
-    # dry-run 優先：不完全靜默，預覽輸出至日誌與 stderr 保持可觀測
-    echo "[agent pane] dry-run 預覽模式，日誌 ${_AGENT_LOG}" >&2 | tee -a "$_AGENT_LOG" >/dev/null 2>&1 || true
-    # 同時將後續輸出 tee 到日誌（不 exec 消失）
-    exec > >(tee -a "$_AGENT_LOG") 2>&1
-  else
-    if [[ "${_INTERNAL_DETACHED:-false}" != "true" && -z "${_INIT_WORKSPACE_DETACHED:-}" ]]; then
-      exec >"$_AGENT_LOG" 2>&1
-      echo "[agent pane] 靜默執行中，詳細日誌 $_AGENT_LOG" >&2
-    fi
-  fi
+if [ "$#" -gt 0 ]; then
+  echo "未知參數: $1" >&2
+  usage >&2
+  exit 2
 fi
 
-
-# 若已處於 Detached 模式，標記環境變數
-if $_INTERNAL_DETACHED; then
-  export _INIT_WORKSPACE_DETACHED=1
+if [ "$FORCE" = true ] && [ "$RESET" != true ]; then
+  echo "錯誤: --force 不可單獨使用，必須搭配 --reset" >&2
+  usage >&2
+  exit 2
 fi
 
-# 全域狀態
-CALLER_PANE=""
-CALLER_DETECTED=false
-WORKSPACE_CANDIDATE=""
-HAS_ERROR=false
-LOCK_ACQUIRED=false
-LOCK_TYPE=""
+# Preserve original session before applying --session override.
+if [ -n "$TARGET_SESSION" ]; then
+  export HC_SESSION="$TARGET_SESSION"
+fi
+EFFECTIVE_SESSION="${HC_SESSION:-default}"
 
-# ---------- 前置檢查 ----------
-if ! command -v "$HERDR_BIN" >/dev/null 2>&1; then
-  echo "錯誤: 找不到 herdr (HERDR_BIN=$HERDR_BIN)，請確認 herdr 已安裝且在 PATH 中" >&2
+# Prerequisite check: python3 is always required (cross-platform timeout, JSON schema validation, locking).
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "錯誤: 找不到 python3，無法執行跨平台逾時包裝、JSON schema 檢核與互斥鎖" >&2
   exit 1
 fi
 
-if [[ "${HERDR_ENV:-}" != "1" ]]; then
-  echo "⚠ 警告: 不在 Herdr 環境內 (HERDR_ENV != 1)，部分功能可能無法使用" >&2
-  echo "  請在 Herdr 的 pane 內執行此腳本，或先啟動 Herdr" >&2
-fi
+# Normalize target CWD (local: abspath + normpath; remote: posix normpath only).
+CWD="$(python3 -c '
+import os, posixpath, sys
+cwd = sys.argv[1]
+machine = sys.argv[2]
+if machine:
+    print(posixpath.normpath(cwd))
+else:
+    print(os.path.normpath(os.path.abspath(cwd)))
+' "$CWD" "$MACHINE")"
 
-# ---------- herdr_json 含超時與重試 ----------
-herdr_json() {
-  local _attempt
-  for _attempt in 1 2; do
-    local _out _ec
-    _out=""
-    _ec=0
-    if command -v timeout >/dev/null 2>&1; then
-      set +e
-      _out="$(timeout 3 "$HERDR_BIN" "$@" 2>/dev/null)"
-      _ec=$?
-      set -e
-      if [[ $_ec -eq 124 ]]; then
-        echo "警告: herdr $* 超時 (3s)，重試 ${_attempt}/2" >&2
-        continue
-      fi
-    else
-      # fallback: watchdog 方式
-      local _tmp
-      _tmp="$(mktemp /tmp/herdr_json.XXXXXX 2>/dev/null || echo /tmp/herdr_json.$$)"
-      "$HERDR_BIN" "$@" >"$_tmp" 2>/dev/null &
-      local _pid=$!
-      local _waited=0
-      while kill -0 $_pid 2>/dev/null; do
-        sleep 0.2
-        _waited=$((_waited + 1))
-        if [[ $_waited -ge 15 ]]; then
-          kill $_pid 2>/dev/null || true
-          wait $_pid 2>/dev/null || true
-          echo "警告: herdr $* 超時 (watchdog 3s)，重試 ${_attempt}/2" >&2
-          rm -f "$_tmp"
-          _out=""
-          break
-        fi
-      done
-      if kill -0 $_pid 2>/dev/null; then
-        _out=""
+# --- Zero-side-effect --dry-run (runs BEFORE agent log creation; ZERO file writes & ZERO hc calls) -
+if [ "$DRY_RUN" = true ]; then
+  _target_desc="local (session=${EFFECTIVE_SESSION})"
+  _on_preview=""
+  _addr_prefix=""
+  if [ -n "$MACHINE" ]; then
+    _target_desc="remote (machine=${MACHINE})"
+    _on_preview=" --on ${MACHINE}"
+    _addr_prefix="${MACHINE}/"
+  fi
+
+  {
+    printf '[dry-run] 條件式預覽（零呼叫 hc、零寫檔，實際執行將先完成整組預檢與工具解析）\n'
+    printf '[dry-run] 目標: %s | cwd: %s | reset=%s force=%s\n' "$_target_desc" "$CWD" "$RESET" "$FORCE"
+    printf '[dry-run] 預檢工具與目錄: %s exec%s --cwd %q --timeout 5 -- python3 -c <probe>\n' "$HC_BIN" "$_on_preview" "$CWD"
+    if [ "$RESET" = true ]; then
+      if [ "$FORCE" = true ]; then
+        printf '[dry-run] 階段一（條件式清除含跨 cwd/非受管衝突）: 對待清項目執行 %s kill %s<address> -> %s rm %s<address>\n' \
+          "$HC_BIN" "$_addr_prefix" "$HC_BIN" "$_addr_prefix"
       else
-        wait $_pid 2>/dev/null || true
-        _out="$(cat "$_tmp" 2>/dev/null || true)"
-        rm -f "$_tmp"
+        printf '[dry-run] 階段一（條件式清除同 cwd 受管項目）: 對待清項目執行 %s kill %s<address> -> %s rm %s<address>\n' \
+          "$HC_BIN" "$_addr_prefix" "$HC_BIN" "$_addr_prefix"
       fi
-    fi
-    if [[ -z "$_out" ]]; then
-      echo "警告: herdr $* 無輸出，重試 ${_attempt}/2" >&2
-      continue
-    fi
-    # 檢查是否為合法 JSON (使用 printf 避免 echo 對特殊字元的解釋)
-    if printf '%s' "$_out" | python3 -c "import json,sys; json.load(sys.stdin)" 2>/dev/null; then
-      printf '%s' "$_out"
-      return 0
     else
-      echo "警告: herdr $* 回傳非 JSON，重試 ${_attempt}/2" >&2
-      continue
+      printf '[dry-run] 階段一（條件式清理同 cwd 受管 finished 記錄）: %s rm %s<address>\n' "$HC_BIN" "$_addr_prefix"
     fi
-  done
-  # 兩次皆失敗
-  return 1
-}
-
-# ---------- 並發鎖 ----------
-acquire_lock() {
-  local _lock_file="/tmp/init-workspace.lock"
-  local _lock_dir="/tmp/init-workspace.lock.d"
-  # 優先嘗試 flock (使用 fd 200 避免與 9 衝突)
-  if command -v flock >/dev/null 2>&1; then
-    exec 200>"$_lock_file" || true
-    local _waited=0
-    while ! flock -n 200 2>/dev/null; do
-      if [[ $_waited -ge 50 ]]; then
-        echo "警告: 無法取得 flock 鎖，等待逾時 (10s)" >&2
-        return 1
-      fi
-      sleep 0.2
-      _waited=$((_waited + 1))
-    done
-    LOCK_ACQUIRED=true
-    LOCK_TYPE="flock"
-    # 寫入 holder PID
-    echo $$ >"$_lock_file.pid" 2>/dev/null || true
-    return 0
-  else
-    # fallback: 原子 mkdir
-    local _waited=0
-    while ! mkdir "$_lock_dir" 2>/dev/null; do
-      # 檢查陳舊鎖：若 holder PID 已不存在則清理
-      if [[ -f "$_lock_dir/holder" ]]; then
-        local _holder
-        _holder="$(cat "$_lock_dir/holder" 2>/dev/null || true)"
-        if [[ -n "$_holder" ]] && ! kill -0 "$_holder" 2>/dev/null; then
-          echo "警告: 清理陳舊鎖 holder $_holder" >&2
-          rm -rf "$_lock_dir" 2>/dev/null || true
-          continue
-        fi
-      fi
-      if [[ $_waited -ge 50 ]]; then
-        echo "警告: 無法取得 mkdir 鎖，等待逾時 (10s)" >&2
-        return 1
-      fi
-      sleep 0.2
-      _waited=$((_waited + 1))
-    done
-    echo $$ >"$_lock_dir/holder" 2>/dev/null || true
-    LOCK_ACQUIRED=true
-    LOCK_TYPE="mkdir"
-    return 0
-  fi
-}
-
-release_lock() {
-  if $LOCK_ACQUIRED; then
-    if [[ "$LOCK_TYPE" == "flock" ]]; then
-      flock -u 200 2>/dev/null || true
-      exec 200>&- || true
-      rm -f "/tmp/init-workspace.lock.pid" 2>/dev/null || true
-    elif [[ "$LOCK_TYPE" == "mkdir" ]]; then
-      rm -rf "/tmp/init-workspace.lock.d" 2>/dev/null || true
+    printf '[dry-run] 階段二（條件式建立 6 個具名背景 terminals）:\n'
+    printf '[dry-run]   %s run --bg --no-parent --no-notify --name opencode%s --cwd %q --label managed_by=init-workspace --label role=opencode --label workspace_cwd=%q -- <resolved-opencode> --auto\n' \
+      "$HC_BIN" "$_on_preview" "$CWD" "$CWD"
+    printf '[dry-run]   %s run --bg --no-parent --no-notify --name codex%s --cwd %q --label managed_by=init-workspace --label role=codex --label workspace_cwd=%q -- <resolved-codex> --dangerously-bypass-approvals-and-sandbox\n' \
+      "$HC_BIN" "$_on_preview" "$CWD" "$CWD"
+    printf '[dry-run]   %s run --bg --no-parent --no-notify --name file-viewer%s --cwd %q --label managed_by=init-workspace --label role=file-viewer --label workspace_cwd=%q -- <resolved-herdr-file-viewer>\n' \
+      "$HC_BIN" "$_on_preview" "$CWD" "$CWD"
+    printf '[dry-run]   %s run --bg --no-parent --no-notify --name openspec%s --cwd %q --label managed_by=init-workspace --label role=openspec --label workspace_cwd=%q -- <resolved-herdr-openspec> ui\n' \
+      "$HC_BIN" "$_on_preview" "$CWD" "$CWD"
+    if [ "$OPENSPEC_AUTO_OPEN" = "true" ]; then
+      printf '[dry-run]   (條件式 openspec 導覽) %s exec%s --cwd %q --timeout 5 -- <resolved-openspec> list --json\n' \
+        "$HC_BIN" "$_on_preview" "$CWD"
+      printf '[dry-run]   (若 active_count > 0，10s 絕對截止) %s read %s<openspec-id> --lines 30 && %s keys %s<openspec-id> j / enter / %s\n' \
+        "$HC_BIN" "$_addr_prefix" "$HC_BIN" "$_addr_prefix" "$OPENSPEC_TASKS_TAB"
+    else
+      printf '[dry-run]   (openspec 自動導覽已停用: --no-openspec-auto-open)\n'
     fi
-    LOCK_ACQUIRED=false
-  fi
-}
-trap release_lock EXIT
-
-# ---------- 解析 workspace ----------
-if [[ -z "$WORKSPACE" ]]; then
-  if [[ -n "${HERDR_WORKSPACE_ID:-}" ]]; then
-    WORKSPACE="$HERDR_WORKSPACE_ID"
-  else
-    WORKSPACE="$(herdr_json workspace list 2>/dev/null | python3 -c "
-import json,sys
-try:
-    data=json.load(sys.stdin)
-    for w in data.get('result',{}).get('workspaces',[]):
-        if w.get('focused'): print(w['workspace_id']); sys.exit(0)
-    ws=data.get('result',{}).get('workspaces',[])
-    if ws: print(ws[0]['workspace_id'])
-except Exception: pass
-" 2>/dev/null || true)"
-  fi
-fi
-if [[ -z "$WORKSPACE" ]]; then
-  echo "錯誤: 無法判斷 workspace ID，請用 --workspace 指定" >&2
-  echo "  提示: 確認 HERDR_WORKSPACE_ID 已設定或 herdr workspace list 有 focused workspace" >&2
-  exit 1
-fi
-
-# ---------- 呼叫者偵測 ----------
-detect_caller_pane() {
-  # 優先 HERDR_PANE_ID
-  if [[ -n "${HERDR_PANE_ID:-}" ]]; then
-    local _exists
-    _exists="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-pid=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['pane_id']==pid:
-      print('1');sys.exit(0)
-except Exception: pass
-print('0')
-" "$HERDR_PANE_ID" 2>/dev/null || echo 0)"
-    if [[ "$_exists" == "1" ]]; then
-      CALLER_PANE="$HERDR_PANE_ID"
-      CALLER_DETECTED=true
-      return 0
-    fi
-  fi
-  # fallback: 以 pane list 中可用欄位推斷（workspace/tab/cwd/focused）
-  local _inferred
-  _inferred="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys,os
-try:
-  data=json.load(sys.stdin)
-  panes=data.get('result',{}).get('panes',[])
-  # 若只有 1 個 workspace 且 focused pane 唯一，則視為可推斷
-  focused=[p for p in panes if p.get('focused')]
-  if len(focused)==1:
-    print(focused[0]['pane_id'])
-    sys.exit(0)
-  # 否則嘗試以 cwd 匹配（若 CWD 唯一對應一個 pane）
-  cwd=os.environ.get('PWD','')
-  if cwd:
-    cand=[p for p in panes if p.get('cwd')==cwd or p.get('foreground_cwd')==cwd]
-    if len(cand)==1:
-      print(cand[0]['pane_id'])
-      sys.exit(0)
-  print('')
-except Exception:
-  print('')
-" 2>/dev/null || true)"
-  if [[ -n "$_inferred" ]]; then
-    CALLER_PANE="$_inferred"
-    CALLER_DETECTED=true
-  else
-    # 無法可靠推斷，採保守策略視為危險（不設定 CALLER_PANE 但標記未偵測）
-    CALLER_PANE=""
-    CALLER_DETECTED=false
-  fi
-}
-
-# 檢查呼叫者是否在待關閉集合中
-is_caller_in_danger() {
-  local tab_id="$1"
-  local desired="$2"
-  # 若已在 Detached 模式，跳過檢查
-  if [[ "${_INIT_WORKSPACE_DETACHED:-}" == "1" || "$_INTERNAL_DETACHED" == "true" ]]; then
-    return 1
-  fi
-  # 若無法偵測呼叫者，保守視為危險（若該 tab 需要關閉任何 pane）
-  if [[ -z "$CALLER_PANE" ]]; then
-    # 若無法推斷但該 tab 確實需要收斂（數量 > desired），則視為潛在危險
-    local _count
-    _count="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))
-except Exception: print(0)
-" "$tab_id" 2>/dev/null || echo 0)"
-    if [[ "$_count" -gt "$desired" ]]; then
-      return 0
-    fi
-    # 即便數量一致，若呼叫者未知且該 tab 為 Tab2（強制重建），也視為危險
-    # 由呼叫方決定是否額外檢查錨點覆蓋
-    return 1
-  fi
-  # 取得待關閉集合
-  local _to_close
-  _to_close="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-desired=int(sys.argv[2])
-caller=sys.argv[3]
-try:
-  panes=[p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]
-  for p in panes[desired:]:
-    if p['pane_id']==caller:
-      print('danger');sys.exit(0)
-except Exception: pass
-print('safe')
-" "$tab_id" "$desired" "$CALLER_PANE" 2>/dev/null || echo safe)"
-  if [[ "$_to_close" == "danger" ]]; then
-    return 0
-  fi
-  return 1
-}
-
-# 檢查呼叫者是否為錨點且將被內容覆蓋
-is_anchor_in_danger() {
-  local anchor_pane="$1"
-  if [[ "${_INIT_WORKSPACE_DETACHED:-}" == "1" || "$_INTERNAL_DETACHED" == "true" ]]; then
-    return 1
-  fi
-  if [[ -z "$CALLER_PANE" ]]; then
-    # 無法推斷時保守視為危險
-    return 0
-  fi
-  if [[ "$CALLER_PANE" == "$anchor_pane" ]]; then
-    return 0
-  fi
-  return 1
-}
-
-# 檢查呼叫者是否在指定 tab 中（用於 tab 關閉前的危險檢查）
-is_caller_in_tab() {
-  local tab_id="$1"
-  # 已在 Detached 模式則跳過檢查，避免循環卸載
-  if [[ "${_INIT_WORKSPACE_DETACHED:-}" == "1" || "$_INTERNAL_DETACHED" == "true" ]]; then
-    return 1
-  fi
-  if [[ -z "$CALLER_PANE" ]]; then
-    # 無法推斷時，若該 tab 需要被關閉則保守視為危險（僅在非 Detached 模式）
-    return 0
-  fi
-  local _in_tab
-  _in_tab="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-caller=sys.argv[2]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab and p['pane_id']==caller:
-      print('1'); sys.exit(0)
-except Exception: pass
-print('0')
-" "$tab_id" "$CALLER_PANE" 2>/dev/null || echo 0)"
-  if [[ "$_in_tab" == "1" ]]; then
-    return 0
-  fi
-  return 1
-}
-
-# Detached 卸載
-trigger_detached() {
-  local _reason="$1"
-  shift
-  local _log="/tmp/init-workspace-detached-$$.log"
-  if $DRY_RUN; then
-    printf '[dry-run] 將卸載至背景: %s --internal-detached %s (原因: %s)\n' "$_SCRIPT_PATH" "${ORIG_ARGS[*]}" "$_reason" >&2
-    printf '[dry-run] 日誌將寫入 %s\n' "$_log" >&2
-    return 0
-  fi
-  echo "→ 呼叫者 $CALLER_PANE 處於危險 ($_reason)，觸發呼叫者脫離（Detached 卸載）..." >&2
-  echo "  已卸載至背景，追蹤日誌 $_log" >&2
-  # 以位置參數安全傳遞，避免空白與特殊字元注入
-  # 使用 setsid + bash --noprofile --norc 確保獨立 session
-  local _args=()
-  for a in "${ORIG_ARGS[@]}"; do
-    _args+=("$a")
-  done
-  # 避免重複加入 --internal-detached
-  local _has_detached=false
-  for a in "${_args[@]}"; do
-    if [[ "$a" == "--internal-detached" ]]; then _has_detached=true; break; fi
-  done
-  if ! $_has_detached; then
-    _args+=("--internal-detached")
-  fi
-  # 確保 workspace/cwd 正確傳遞（若原參數未指定則補上）
-  # 使用 printf %q 安全轉義，或直接以 bash 陣列位置參數傳遞
-  if command -v setsid >/dev/null 2>&1; then
-    # 使用位置參數安全傳遞，子進程內部重定向至日誌，確保輸出被捕獲
-    setsid bash --noprofile --norc -c 'exec >"$1" 2>&1; shift; exec "$1" "${@:2}"' _ "$_log" "$_SCRIPT_PATH" "${_args[@]}" < /dev/null &
-  else
-    # fallback: nohup
-    nohup bash --noprofile --norc -c 'exec >"$1" 2>&1; shift; exec "$1" "${@:2}"' _ "$_log" "$_SCRIPT_PATH" "${_args[@]}" < /dev/null &
-  fi
-  echo "  Detached PID $! 日誌 $_log" >&2
+    printf '[dry-run]   %s run --bg --no-parent --no-notify --name git%s --cwd %q --label managed_by=init-workspace --label role=git --label workspace_cwd=%q -- <resolved-git-igitt|git-igtii|git-graph>\n' \
+      "$HC_BIN" "$_on_preview" "$CWD" "$CWD"
+    printf '[dry-run]   %s run --bg --no-parent --no-notify --name shell%s --cwd %q --label managed_by=init-workspace --label role=shell --label workspace_cwd=%q\n' \
+      "$HC_BIN" "$_on_preview" "$CWD" "$CWD"
+  } >&2
   exit 0
-}
+fi
 
-# ---------- 通用 helpers ----------
-run() {
-  if $DRY_RUN; then
-    printf '[dry-run] %s\n' "$*" >&2
-  else
-    echo "→ $*" >&2
-    # 以 env -u 隔離 _INIT_WORKSPACE_DETACHED 避免洩漏至新創 pane
-    eval "env -u _INIT_WORKSPACE_DETACHED $@" >/dev/null 2>&1 || {
-      echo "警告: 執行失敗: $*" >&2
-      return 1
-    }
+# --- Agent silent mode (non-dry-run only) ----------------------------------
+is_agent_env() {
+  if [ "${AGENT:-}" = "1" ] || [ -n "${AI_AGENT:-}" ]; then
+    return 0
   fi
-}
-
-# 關閉指定 tab 下超出 desired 的 pane（含呼叫者脫離檢查）
-ensure_tab_pane_count() {
-  local tab_id="$1" desired="$2"
-  # 呼叫者脫離檢查
-  if is_caller_in_danger "$tab_id" "$desired"; then
-    trigger_detached "tab $tab_id 收斂至 $desired 将關閉呼叫者"
+  if ps -o comm= -p "$PPID" 2>/dev/null | grep -qE 'opencode|codex|claude'; then
+    return 0
   fi
-  local panes
-  panes="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-desired=int(sys.argv[2])
-try:
-  panes=[p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]
-  for p in panes[desired:]:
-    print(p['pane_id'])
-except Exception: pass
-" "$tab_id" "$desired" 2>/dev/null || true)"
-  for pid in $panes; do
-    if $DRY_RUN; then
-      printf '[dry-run] %s pane close "%s"\n' "$HERDR_BIN" "$pid" >&2
-    else
-      echo "  關閉多餘 pane $pid (tab $tab_id)" >&2
-      if ! env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane close "$pid" >/dev/null 2>&1; then
-        echo "警告: pane close $pid 失敗，重試..." >&2
-        sleep 0.3
-        env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane close "$pid" >/dev/null 2>&1 || echo "警告: pane close $pid 重試仍失敗，繼續" >&2
-      fi
-    fi
-  done
-}
-
-# 確保有 N 個 tab；回傳 tab ids 陣列
-ensure_tabs() {
-  local desired=3
-  local tabs_json tab_count
-  tabs_json="$(herdr_json tab list --workspace "$WORKSPACE" 2>/dev/null || echo '{"result":{"tabs":[]}}')"
-  tab_count="$(printf '%s' "$tabs_json" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['result']['tabs']))" 2>/dev/null || echo 0)"
-
-  # 無論是否 --reset，多餘的 tab (超過 3 個) 皆應收斂，確保冪等與固定三 tab 佈局
-  # 保留每個標記 ①,②,③ 各一個（number 最小的），其餘視為多餘關閉，避免 agent 跑到第三
-  if [[ "$tab_count" -gt 3 ]]; then
-    local extra
-    extra="$(printf '%s' "$tabs_json" | python3 -c "
-import json,sys
-try:
-  tabs=json.load(sys.stdin)['result']['tabs']
-  keep=[]
-  for marker in ['①', '②', '③']:
-    cands=[t for t in tabs if marker in t.get('label','')]
-    if cands:
-      keep.append(min(cands, key=lambda t: t['number']))
-  # 若 keep 已有 3 個，ordered 為 keep 依 ①,②,③ 排序，其餘為 extra
-  # 若 keep 不足 3 個，補上其他 target 按原邏輯
-  if len(keep)<3:
-    def is_target(t):
-      l=t.get('label','')
-      return '①' in l or '②' in l or '③' in l or 'agents' in l.lower() or 'plugins' in l.lower()
-    target=[t for t in tabs if is_target(t)]
-    others=[t for t in tabs if t not in target]
-    target_sorted=sorted(target, key=lambda t: (0 if '①' in t.get('label','') or 'agents' in t.get('label','').lower() else 1 if '②' in t.get('label','') else 2, t['number']))
-    others_sorted=sorted(others, key=lambda t: t['number'])
-    ordered=target_sorted+others_sorted
-    # 避免重複：已 keep 的不再加入
-    seen=set(k['tab_id'] for k in keep)
-    for t in ordered:
-      if t['tab_id'] not in seen:
-        keep.append(t)
-        if len(keep)>=3: break
-    # 若仍不足，補 others
-    if len(keep)<3:
-      for t in others_sorted:
-        if t['tab_id'] not in seen:
-          keep.append(t)
-          if len(keep)>=3: break
-  # keep 為要保留的 3 個，其餘為 extra
-  keep_ids=set(k['tab_id'] for k in keep[:3])
-  for t in tabs:
-    if t['tab_id'] not in keep_ids:
-      print(t['tab_id'])
-except Exception: pass
-" 2>/dev/null || true)"
-    for tid in $extra; do
-      if is_caller_in_tab "$tid"; then
-        if $DRY_RUN; then
-          printf '[dry-run] 將卸載至背景: %s --internal-detached %s (原因: tab %s 關閉將影響呼叫者)\n' "$_SCRIPT_PATH" "${ORIG_ARGS[*]}" "$tid" >&2
-        else
-          trigger_detached "tab $tid 關閉將影響呼叫者"
-        fi
-      fi
-      run "\"$HERDR_BIN\" tab close \"$tid\""
-    done
-    tabs_json="$(herdr_json tab list --workspace "$WORKSPACE" 2>/dev/null || echo '{"result":{"tabs":[]}}')"
-    tab_count="$(printf '%s' "$tabs_json" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['result']['tabs']))" 2>/dev/null || echo 0)"
-  fi
-
-  local _has_1 _has_2 _has_3
-  _has_1="$(printf '%s' "$tabs_json" | python3 -c "import json,sys; print(any('①' in t.get('label','') for t in json.load(sys.stdin)['result']['tabs']))" 2>/dev/null || echo False)"
-  _has_2="$(printf '%s' "$tabs_json" | python3 -c "import json,sys; print(any('②' in t.get('label','') for t in json.load(sys.stdin)['result']['tabs']))" 2>/dev/null || echo False)"
-  _has_3="$(printf '%s' "$tabs_json" | python3 -c "import json,sys; print(any('③' in t.get('label','') for t in json.load(sys.stdin)['result']['tabs']))" 2>/dev/null || echo False)"
-  while [[ "$_has_1" != "True" || "$_has_2" != "True" || "$_has_3" != "True" ]] && [[ "$tab_count" -lt 5 ]]; do
-    if $DRY_RUN; then
-      printf '[dry-run] %s tab create --workspace %s --cwd %s --no-focus (補齊缺失標記 tab)\n' "$HERDR_BIN" "$WORKSPACE" "$CWD" >&2
-      tab_count=$((tab_count + 1))
-      [[ "$_has_1" != "True" ]] && _has_1="True" && continue
-      [[ "$_has_2" != "True" ]] && _has_2="True" && continue
-      [[ "$_has_3" != "True" ]] && _has_3="True" && continue
-    else
-      local out new_tab_id
-      out="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab create --workspace "$WORKSPACE" --cwd "$CWD" --no-focus 2>&1)" || { echo "警告: 建立 tab 失敗: $out" >&2; break; }
-      tab_count=$((tab_count + 1))
-      new_tab_id="$(printf '%s' "$out" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['tab']['tab_id'])" 2>/dev/null || true)"
-      if [[ "$_has_1" != "True" ]]; then
-        env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab rename "$new_tab_id" "① agents" >/dev/null 2>&1 || true
-        _has_1="True"
-        echo "  已重建缺失的 ① agents ($new_tab_id)" >&2
-      elif [[ "$_has_2" != "True" ]]; then
-        env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab rename "$new_tab_id" "② plugins+git" >/dev/null 2>&1 || true
-        _has_2="True"
-        echo "  已重建缺失的 ② plugins+git ($new_tab_id)" >&2
-      elif [[ "$_has_3" != "True" ]]; then
-        env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab rename "$new_tab_id" "③ shell" >/dev/null 2>&1 || true
-        _has_3="True"
-        echo "  已重建缺失的 ③ shell ($new_tab_id)" >&2
-      fi
-      tabs_json="$(herdr_json tab list --workspace "$WORKSPACE" 2>/dev/null || echo '{"result":{"tabs":[]}}')"
-    fi
-  done
-  while [[ "$tab_count" -lt "$desired" ]]; do
-    if $DRY_RUN; then
-      printf '[dry-run] %s tab create --workspace %s --cwd %s --no-focus\n' "$HERDR_BIN" "$WORKSPACE" "$CWD" >&2
-      tab_count=$((tab_count + 1))
-    else
-      local out
-      out="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab create --workspace "$WORKSPACE" --cwd "$CWD" --no-focus 2>&1)" || {
-        echo "警告: 建立 tab 失敗: $out" >&2; break; }
-      tab_count=$((tab_count + 1))
-      echo "  已建立 tab ($tab_count/$desired)" >&2
-    fi
-  done
-
-  # 檢查並修正 tab 順序，確保 ①,②,③ 依 number 順序排列（避免刪加後 agent 跑到第三）
-  local _order_ok
-  _order_ok="$(herdr_json tab list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-try:
-  tabs=json.load(sys.stdin)['result']['tabs']
-  tabs_by_num=sorted(tabs, key=lambda t: t['number'])
-  if len(tabs_by_num)>=3 and '①' in tabs_by_num[0].get('label','') and '②' in tabs_by_num[1].get('label','') and '③' in tabs_by_num[2].get('label',''):
-    print('ok')
-  else:
-    print('bad')
-except Exception: print('bad')
-" 2>/dev/null || echo bad)"
-  if [[ "$_order_ok" == "bad" ]]; then
-    echo "  警告: Tab 順序錯誤 (非 ①→②→③)，重建以修正順序..." >&2
-    if $DRY_RUN; then
-      printf '[dry-run] 將重建 3 tabs 以修正順序: ① agents, ② plugins+git, ③ shell\n' >&2
-    else
-      # 建立臨時 tab 以保持 workspace 存活，避免關閉所有 tabs 導致 workspace 被刪除
-      local _tmp_keep_json _tmp_keep_id
-      _tmp_keep_json="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab create --workspace "$WORKSPACE" --cwd "$CWD" --no-focus 2>&1)" || true
-      _tmp_keep_id="$(printf '%s' "$_tmp_keep_json" | python3 -c "import json,sys; print(json.load(sys.stdin).get('result',{}).get('tab',{}).get('tab_id',''))" 2>/dev/null || true)"
-      # 收集所有 ①②③ tabs
-      local _all_target_ids
-      _all_target_ids="$(herdr_json tab list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-try:
-  tabs=json.load(sys.stdin)['result']['tabs']
-  for t in tabs:
-    if '①' in t.get('label','') or '②' in t.get('label','') or '③' in t.get('label',''):
-      print(t['tab_id'])
-except Exception: pass
-" 2>/dev/null || true)"
-      for tid in $_all_target_ids; do
-        # 跳過臨時 tab 本身
-        if [[ "$tid" == "$_tmp_keep_id" ]]; then continue; fi
-        if is_caller_in_tab "$tid"; then
-          trigger_detached "修正 tab 順序需關閉呼叫者所在 tab $tid"
-        fi
-        env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab close "$tid" >/dev/null 2>&1 || true
-      done
-      sleep 0.5
-      tabs_json="$(herdr_json tab list --workspace "$WORKSPACE" 2>/dev/null || echo '{"result":{"tabs":[]}}')"
-      tab_count="$(printf '%s' "$tabs_json" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['result']['tabs']))" 2>/dev/null || echo 0)"
-      # 依正確順序重建 ①,②,③
-      for _label in "① agents" "② plugins+git" "③ shell"; do
-        local _out2 _new_id
-        _out2="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab create --workspace "$WORKSPACE" --cwd "$CWD" --no-focus 2>&1)" || continue
-        _new_id="$(printf '%s' "$_out2" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['tab']['tab_id'])" 2>/dev/null || true)"
-        if [[ -n "$_new_id" ]]; then
-          env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab rename "$_new_id" "$_label" >/dev/null 2>&1 || true
-          echo "  已重建 $_label ($_new_id) 以修正順序" >&2
-        fi
-      done
-      # 關閉臨時 tab
-      if [[ -n "$_tmp_keep_id" ]]; then
-        env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab close "$_tmp_keep_id" >/dev/null 2>&1 || true
-      fi
-      tabs_json="$(herdr_json tab list --workspace "$WORKSPACE" 2>/dev/null || echo '{"result":{"tabs":[]}}')"
-    fi
-  fi
-
-  herdr_json tab list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-try:
-  tabs=json.load(sys.stdin)['result']['tabs']
-  def is_target(t):
-      l=t.get('label','')
-      return '①' in l or '②' in l or '③' in l
-  target=[t for t in tabs if is_target(t)]
-  if len(target)>=3:
-      def order_key(t):
-          l=t.get('label','')
-          if '①' in l: return 0
-          if '②' in l: return 1
-          if '③' in l: return 2
-          return 3
-      target=sorted(target, key=lambda t: (order_key(t), t['number']))
-      for t in target[:3]:
-          print(t['tab_id'])
-      sys.exit(0)
-  tabs_sorted=sorted(tabs, key=lambda t: t['number'])
-  for t in tabs_sorted[:3]:
-      print(t['tab_id'])
-except Exception: pass
-" 2>/dev/null || true
-}
-
-label_tab() {
-  local tab_id="$1" label="$2"
-  if $DRY_RUN; then
-    printf '[dry-run] %s tab rename %s "%s"\n' "$HERDR_BIN" "$tab_id" "$label" >&2
-  else
-    env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab rename "$tab_id" "$label" >/dev/null 2>&1 || echo "警告: tab rename $tab_id 失敗" >&2
-  fi
-}
-
-# 等待 pane 就緒，統一錯誤處理
-wait_pane_ready() {
-  local pane_id="$1"
-  for _ in $(seq 1 15); do
-    local status
-    status="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-pid=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['pane_id']==pid:
-      print(p.get('agent_status',''))
-      break
-except Exception: pass
-" "$pane_id" 2>/dev/null || true)"
-    if [[ "$status" == "unknown" || "$status" == "idle" || "$status" == "done" || -z "$status" ]]; then
-      return 0
-    fi
-    sleep 0.3
-  done
-  echo "警告: pane $pane_id 等待就緒逾時 (5s)，仍繼續" >&2
-  return 0
-}
-
-# 確保 pane 回到 shell 提示符（退出可能仍在運行的 TUI）
-# 用於 Tab2 重建時 TOP_LEFT 錨點可能仍跑著舊的 herdr-file-viewer / 其他 TUI，
-# 若直接 pane run 會把指令送進 TUI 的 stdin 而非 shell，導致 view 沒有出來。
-ensure_pane_shell_ready() {
-  local pane_id="$1"
-  local tries="${2:-4}"
-  for _ in $(seq 1 "$tries"); do
-    local content
-    content="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source visible --lines 10 2>/dev/null || true)"
-    if echo "$content" | grep -qE "⚡|\\$ |# |root@"; then
-      return 0
-    fi
-    # 已顯示 File Explorer 表示 TUI 已在運行，無需重置（重建時此為少見的「已正確」狀態，
-    # 但重建為了冪等仍需重啟以確保 env 正確，故不提前返回；此檢查僅用於早退避免誤殺 shell）
-    # 此處不做 File Explorer 快捷返回，統一走重置流程以確保新實例能以正確 env 啟動
-    env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-keys "$pane_id" ctrl+c >/dev/null 2>&1 || true
-    sleep 0.15
-    content="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source visible --lines 10 2>/dev/null || true)"
-    if echo "$content" | grep -qE "⚡|\\$ |# |root@"; then
-      return 0
-    fi
-    env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-text "$pane_id" "q" >/dev/null 2>&1 || true
-    sleep 0.15
-    content="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source visible --lines 10 2>/dev/null || true)"
-    if echo "$content" | grep -qE "⚡|\\$ |# |root@"; then
-      return 0
-    fi
-    env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-keys "$pane_id" escape >/dev/null 2>&1 || true
-    sleep 0.15
-    content="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source visible --lines 10 2>/dev/null || true)"
-    if echo "$content" | grep -qE "⚡|\\$ |# |root@"; then
-      return 0
-    fi
-  done
-  env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-keys "$pane_id" enter >/dev/null 2>&1 || true
-  sleep 0.2
-  return 0
-}
-
-# 驗證 pane 是否呈現預期內容，帶輪詢
-verify_pane_content() {
-  local pane_id="$1" kind="$2" timeout_ms="${3:-3000}"
-  local tries=$(( timeout_ms / 300 ))
-  [[ "$tries" -lt 1 ]] && tries=1
-  for _ in $(seq 1 "$tries"); do
-    if pane_has_expected_content "$pane_id" "$kind"; then
-      return 0
-    fi
-    sleep 0.3
-  done
   return 1
 }
 
-start_agent() {
-  local name="$1" kind="$2" pane_id="$3"
-  shift 3
-  local extra_args=("$@")
+if [ -z "${_INIT_WORKSPACE_AGENT_LOG_SET:-}" ] && is_agent_env; then
+  # Atomically create an exclusive 0600 log file (O_CREAT|O_EXCL|O_NOFOLLOW via mkstemp)
+  # inside sticky /tmp so concurrent runs never truncate or follow symlinks.
+  _AGENT_LOG="$(python3 -c '
+import os, tempfile, time
+fd, path = tempfile.mkstemp(
+    prefix=f"init-workspace-agent-{int(time.time()*1000)}-{os.getpid()}-",
+    suffix=".log",
+    dir="/tmp",
+)
+os.close(fd)
+print(path)
+')"
+  export _INIT_WORKSPACE_AGENT_LOG_SET=1
+  export _INIT_WORKSPACE_AGENT_LOG="$_AGENT_LOG"
+  exec >>"$_AGENT_LOG" 2>&1
+fi
 
-  # 檢查該 pane 是否已有 agent
-  local has_agent
-  has_agent="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-pid=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['pane_id']==pid:
-      print(p.get('agent',''))
-      break
-except Exception: pass
-" "$pane_id" 2>/dev/null || true)"
+# --- Non-dry-run prerequisite check for hc ---------------------------------
+if ! command -v "$HC_BIN" >/dev/null 2>&1; then
+  echo "錯誤: 找不到 hc 二進位檔 (HC_BIN=${HC_BIN})；請確認 herdr-core (hc) 已安裝於 PATH 或設定 HC_BIN_PATH" >&2
+  exit 1
+fi
 
-  if [[ -n "$has_agent" ]]; then
-    echo "  pane $pane_id 已有 agent ($has_agent)，跳過 $name/$kind" >&2
-    return 0
-  fi
+# --- Resolve lock directory path (safely opened with O_NOFOLLOW inside exec python3) -
+if [ -n "${INIT_WORKSPACE_LOCK_DIR:-}" ]; then
+  _IW_LOCK_DIR="$INIT_WORKSPACE_LOCK_DIR"
+elif [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ] && [ -w "${XDG_RUNTIME_DIR}" ]; then
+  _IW_LOCK_DIR="${XDG_RUNTIME_DIR}/init-workspace-locks"
+else
+  _IW_LOCK_DIR="/tmp/init-workspace-locks-$(id -u)"
+fi
 
-  if herdr_json agent list 2>/dev/null | python3 -c "import json,sys; data=json.load(sys.stdin); sys.exit(0 if any(a.get('agent')==sys.argv[1] for a in data.get('result',{}).get('agents',[])) else 1)" "$name" 2>/dev/null; then
-    echo "  agent 名稱 $name 已存在，跳過建立" >&2
-    return 0
-  fi
+if [ -n "$MACHINE" ]; then
+  _IW_LOCK_KEY="remote:${MACHINE}"
+else
+  _IW_LOCK_KEY="local:${EFFECTIVE_SESSION}"
+fi
 
-  if $DRY_RUN; then
-    printf '[dry-run] %s agent start %s --kind %s --pane %s -- %s\n' "$HERDR_BIN" "$name" "$kind" "$pane_id" "${extra_args[*]}" >&2
-  else
-    # Detached 模式下跳過延後，直接啟動（呼叫者已脫離）
-    if [[ "${_INIT_WORKSPACE_DETACHED:-}" == "1" || "$_INTERNAL_DETACHED" == "true" ]]; then
-      wait_pane_ready "$pane_id"
-      echo "  啟動 $name ($kind) 於 $pane_id ... (Detached 模式)" >&2
-      if ! env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" agent start "$name" --kind "$kind" --pane "$pane_id" -- "${extra_args[@]}" 2>&1; then
-        echo "警告: 啟動 $name 失敗" >&2
-      fi
-      return 0
-    fi
-    if [[ "${HERDR_PANE_ID:-}" == "$pane_id" ]]; then
-      echo "  目標 pane $pane_id 正在執行此腳本，延後啟動 $name ..." >&2
-      (
-        for _i in $(seq 1 30); do
-          sleep 0.5
-          _st="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-pid=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['pane_id']==pid:
-      print(p.get('agent_status',''))
-except Exception: pass
-" "$pane_id" 2>/dev/null || echo "busy")"
-          if [[ "$_st" == "unknown" ]]; then
-            _content="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source visible --lines 5 2>/dev/null || true)"
-            if echo "$_content" | grep -qE "⚡|\\$ |# |root@"; then
-              echo "  延後啟動 $name 於 $pane_id ..." >&2
-              if env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" agent start "$name" --kind "$kind" --pane "$pane_id" -- "${extra_args[@]}" 2>&1; then
+# --- Replace bash with single python3 process holding FD 9 (O_CLOEXEC) -----
+# This guarantees the exact single process executing the critical section holds
+# the kernel flock(2) lock (interoperable with OS flock(1)), and all spawned
+# external commands (hc, etc.) close FD 9 via O_CLOEXEC + close_fds=True.
+export _IW_HC_BIN="$HC_BIN"
+export _IW_MACHINE="$MACHINE"
+export _IW_CWD="$CWD"
+export _IW_RESET="$RESET"
+export _IW_FORCE="$FORCE"
+export _IW_ORIG_HC_SESSION="$ORIG_HC_SESSION"
+export _IW_EFFECTIVE_SESSION="$EFFECTIVE_SESSION"
+export _IW_OPENSPEC_AUTO_OPEN="$OPENSPEC_AUTO_OPEN"
+export _IW_OPENSPEC_TASKS_TAB="$OPENSPEC_TASKS_TAB"
+export _IW_LOCK_DIR
+export _IW_LOCK_KEY
+export _IW_LOCK_TIMEOUT="$LOCK_TIMEOUT"
+
+exec python3 - <<'PY'
+import fcntl
+import json
+import os
+import posixpath
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+HC_BIN = os.environ["_IW_HC_BIN"]
+MACHINE = os.environ["_IW_MACHINE"]
+TARGET_CWD = os.environ["_IW_CWD"]
+RESET = os.environ["_IW_RESET"] == "true"
+FORCE = os.environ["_IW_FORCE"] == "true"
+ORIG_HC_SESSION = os.environ["_IW_ORIG_HC_SESSION"]
+EFFECTIVE_SESSION = os.environ["_IW_EFFECTIVE_SESSION"]
+OPENSPEC_AUTO_OPEN = os.environ["_IW_OPENSPEC_AUTO_OPEN"] == "true"
+OPENSPEC_TASKS_TAB = os.environ["_IW_OPENSPEC_TASKS_TAB"]
+LOCK_DIR = os.environ["_IW_LOCK_DIR"]
+LOCK_KEY = os.environ["_IW_LOCK_KEY"]
+LOCK_TIMEOUT = float(os.environ["_IW_LOCK_TIMEOUT"])
+CALLER_TERMINAL_ID = os.environ.get("HC_TERMINAL_ID", "")
+OPENSPEC_NAV_BUDGET = float(os.environ.get("INIT_WORKSPACE_OPENSPEC_NAV_TIMEOUT", "10.0"))
+
+MANAGED_SPECS = [
+    {"name": "opencode",    "role": "opencode",    "tools": ["opencode"],                          "args": ["--auto"]},
+    {"name": "codex",       "role": "codex",       "tools": ["codex"],                             "args": ["--dangerously-bypass-approvals-and-sandbox"]},
+    {"name": "file-viewer", "role": "file-viewer", "tools": ["herdr-file-viewer"],                 "args": []},
+    {"name": "openspec",    "role": "openspec",    "tools": ["herdr-openspec"],                    "args": ["ui"]},
+    {"name": "git",         "role": "git",         "tools": ["git-igitt", "git-igtii", "git-graph"], "args": []},
+    {"name": "shell",       "role": "shell",       "tools": [],                                    "args": []},
+]
+MANAGED_NAMES = {s["name"] for s in MANAGED_SPECS}
+PROBE_CANDIDATES = [
+    "opencode",
+    "codex",
+    "herdr-file-viewer",
+    "herdr-openspec",
+    "openspec",
+    "git-igitt",
+    "git-igtii",
+    "git-graph",
+]
+VALID_TERMINAL_STATES = {"live", "finished"}
+VALID_MACHINE_STATES = {"connecting", "connected", "needs_login", "unreachable"}
+
+TARGET_TAG = f"machine={MACHINE}" if MACHINE else f"session={EFFECTIVE_SESSION}"
+ON_ARGS = ["--on", MACHINE] if MACHINE else []
+
+
+def log(msg: str) -> None:
+    sys.stderr.write(f"[init-workspace | {TARGET_TAG} | cwd={TARGET_CWD}] {msg}\n")
+    sys.stderr.flush()
+
+
+def norm_cwd(path: str) -> str:
+    if not path:
+        return ""
+    return posixpath.normpath(path)
+
+
+def run_with_timeout(cmd, call_timeout: float, hard_deadline=None, capture_output: bool = True):
+    """Cross-platform monotonic-clock timeout wrapper (no GNU timeout).
+
+    - Computes effective_end = min(hard_deadline, now + call_timeout).
+    - Re-checks time.monotonic() immediately before Popen; if now >= effective_end,
+      returns (124, "", "") WITHOUT spawning the child process.
+    - Runs child in its own process group (start_new_session=True, close_fds=True).
+    - Includes SIGTERM -> SIGKILL grace entirely inside effective_end.
+    - Whenever SIGTERM is sent (timed_out=True), ALWAYS returns exit code 124 even if
+      the child exits 0 during the grace window.
+    """
+    now = time.monotonic()
+    effective_end = now + float(call_timeout)
+    if hard_deadline is not None and float(hard_deadline) < effective_end:
+        effective_end = float(hard_deadline)
+
+    now = time.monotonic()
+    if now >= effective_end:
+        return 124, "", ""
+
+    remaining = effective_end - now
+    grace = min(0.5, remaining * 0.25)
+    term_at = max(now, effective_end - grace)
+
+    stdout_pipe = subprocess.PIPE if capture_output else None
+    stderr_pipe = subprocess.PIPE if capture_output else None
+    proc = subprocess.Popen(
+        cmd,
+        stdout=stdout_pipe,
+        stderr=stderr_pipe,
+        text=True,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+    timed_out = False
+    out = ""
+    err = ""
+    try:
+        wait_term = max(0.0, term_at - time.monotonic())
+        if capture_output:
+            out, err = proc.communicate(timeout=wait_term)
+        else:
+            proc.wait(timeout=wait_term)
+        return proc.returncode, out or "", err or ""
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        kill_wait = max(0.0, effective_end - time.monotonic())
+        try:
+            if capture_output:
+                out, err = proc.communicate(timeout=kill_wait)
+            else:
+                proc.wait(timeout=kill_wait)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if capture_output:
+                try:
+                    out, err = proc.communicate()
+                except Exception:
+                    proc.wait()
+            else:
+                proc.wait()
+        # Wrapper sent SIGTERM => MUST return 124 regardless of child's grace exit code.
+        if timed_out:
+            return 124, out or "", err or ""
+        return proc.returncode, out or "", err or ""
+
+
+def _is_strict_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _validate_labels(labels) -> bool:
+    if not isinstance(labels, dict):
+        return False
+    return all(isinstance(k, str) and isinstance(v, str) for k, v in labels.items())
+
+
+def validate_status_schema(data) -> str | None:
+    if not isinstance(data, dict):
+        return "status payload is not a JSON object"
+    if "error" in data:
+        return f"status payload contains error: {data['error']!r}"
+    pid = data.get("pid")
+    ver = data.get("version")
+    if not _is_strict_int(pid) or pid <= 0:
+        return f"invalid pid in status: {pid!r}"
+    if not isinstance(ver, str) or not ver.strip():
+        return f"invalid version in status: {ver!r}"
+    return None
+
+
+def validate_ls_schema(data, require_machine: str = "") -> str | None:
+    if not isinstance(data, dict):
+        return "ls payload is not a JSON object"
+    if "error" in data:
+        return f"ls payload contains error: {data['error']!r}"
+    if "terminals" not in data or not isinstance(data["terminals"], list):
+        return "missing or non-list 'terminals' in ls payload"
+    if "hidden_finished" not in data or not _is_strict_int(data["hidden_finished"]) or data["hidden_finished"] < 0:
+        return f"missing or invalid 'hidden_finished' in ls payload: {data.get('hidden_finished')!r}"
+
+    if "machines" in data:
+        if not isinstance(data["machines"], list):
+            return "'machines' in ls payload is not a list"
+        for idx, m in enumerate(data["machines"]):
+            if not isinstance(m, dict):
+                return f"machines[{idx}] is not an object"
+            mname = m.get("name")
+            mstate = m.get("state")
+            if not isinstance(mname, str) or not mname:
+                return f"machines[{idx}] invalid name: {mname!r}"
+            if not isinstance(mstate, str) or mstate not in VALID_MACHINE_STATES:
+                return f"machines[{idx}] invalid state: {mstate!r}"
+        machines_list = data["machines"]
+    else:
+        machines_list = []
+
+    if require_machine:
+        matched = [m for m in machines_list if m["name"] == require_machine]
+        if not matched:
+            return f"remote machine '{require_machine}' not found in hc ls machines list"
+        if matched[0]["state"] != "connected":
+            return f"remote machine '{require_machine}' is not connected (state={matched[0]['state']})"
+
+    for idx, t in enumerate(data["terminals"]):
+        if not isinstance(t, dict):
+            return f"terminals[{idx}] is not an object"
+        addr = t.get("address")
+        if not isinstance(addr, str) or not addr:
+            return f"terminals[{idx}] missing or invalid address: {addr!r}"
+        cwd = t.get("cwd")
+        if not isinstance(cwd, str):
+            return f"terminals[{idx}] missing or non-string cwd: {cwd!r}"
+        state = t.get("state")
+        if not isinstance(state, str) or state not in VALID_TERMINAL_STATES:
+            return f"terminals[{idx}] missing or invalid state: {state!r}"
+        if "name" in t and t["name"] is not None and not isinstance(t["name"], str):
+            return f"terminals[{idx}] invalid name type: {t['name']!r}"
+        if "labels" in t:
+            if not _validate_labels(t["labels"]):
+                return f"terminals[{idx}] invalid labels: {t['labels']!r}"
+            if "name" not in t:
+                return f"terminals[{idx}] full terminal object missing required 'name' key"
+
+    return None
+
+
+def validate_get_schema(data, expected_address: str) -> str | None:
+    if not isinstance(data, dict):
+        return "get payload is not a JSON object"
+    if "error" in data:
+        return f"get payload contains error: {data['error']!r}"
+    addr = data.get("address")
+    if not isinstance(addr, str) or addr != expected_address:
+        return f"get payload address mismatch: expected={expected_address!r}, got={addr!r}"
+    if "name" not in data or (data["name"] is not None and not isinstance(data["name"], str)):
+        return f"get payload missing required 'name' key or invalid type: {data.get('name')!r}"
+    cwd = data.get("cwd")
+    if not isinstance(cwd, str):
+        return f"get payload missing or non-string cwd: {cwd!r}"
+    state = data.get("state")
+    if not isinstance(state, str) or state not in VALID_TERMINAL_STATES:
+        return f"get payload invalid state: {state!r}"
+    if "labels" not in data or not _validate_labels(data["labels"]):
+        return f"get payload missing or invalid labels: {data.get('labels')!r}"
+    return None
+
+
+def hc_json(kind: str, hc_args, call_timeout: float = 3.0, hard_deadline=None, expected_address: str = ""):
+    """Run an hc JSON query with strict exit-code + schema/type validation and 1 retry."""
+    last_reason = "unknown error"
+    for attempt in (1, 2):
+        rc, out, err = run_with_timeout([HC_BIN] + hc_args, call_timeout=call_timeout, hard_deadline=hard_deadline)
+        if rc != 0:
+            last_reason = f"exit={rc}" + (f" stderr={err.strip()}" if err.strip() else "")
+            log(f"警告: hc {' '.join(hc_args)} 失敗 ({last_reason})，嘗試 {attempt}/2")
+            if hard_deadline is not None and time.monotonic() >= hard_deadline:
                 break
-              else
-                echo "警告: 延後啟動 $name 失敗，重試中..." >&2
-              fi
-            fi
-          fi
-        done
-      ) &
-      echo "  已排程延後啟動 $name (等待 pane 空閒後)" >&2
-      return 0
-    fi
-    wait_pane_ready "$pane_id"
-    echo "  啟動 $name ($kind) 於 $pane_id ..." >&2
-    if ! env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" agent start "$name" --kind "$kind" --pane "$pane_id" -- "${extra_args[@]}" 2>&1; then
-      echo "警告: 啟動 $name 失敗 (pane 可能不是閒置 shell)，嘗試延後重試..." >&2
-      (
-        for _i in $(seq 1 20); do
-          sleep 0.5
-          _st="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-pid=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['pane_id']==pid:
-      print(p.get('agent_status',''))
-except Exception: pass
-" "$pane_id" 2>/dev/null || echo "busy")"
-          if [[ "$_st" == "unknown" ]]; then
-            _content="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source visible --lines 5 2>/dev/null || true)"
-            if echo "$_content" | grep -qE "⚡|\\$ |# |root@"; then
-              env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" agent start "$name" --kind "$kind" --pane "$pane_id" -- "${extra_args[@]}" 2>&1 || echo "警告: 延後啟動 $name 仍失敗" >&2
-              break
-            fi
-          fi
-        done
-      ) &
-    fi
-  fi
-}
+            continue
+        if not out.strip():
+            last_reason = "empty stdout"
+            log(f"警告: hc {' '.join(hc_args)} 無輸出，嘗試 {attempt}/2")
+            continue
+        try:
+            parsed = json.loads(out)
+        except Exception as exc:
+            last_reason = f"invalid JSON: {exc}"
+            log(f"警告: hc {' '.join(hc_args)} 回傳非合法 JSON ({exc})，嘗試 {attempt}/2")
+            continue
 
-run_in_pane() {
-  local pane_id="$1" cmd="$2"
-  if $DRY_RUN; then
-    printf '[dry-run] %s pane run %s "%s"\n' "$HERDR_BIN" "$pane_id" "$cmd" >&2
-  else
-    wait_pane_ready "$pane_id"
-    echo "  在 $pane_id 執行: $cmd" >&2
-    if ! env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane run "$pane_id" "$cmd" >/dev/null 2>&1; then
-      echo "警告: pane run $pane_id 失敗，等待後重試..." >&2
-      wait_pane_ready "$pane_id"
-      sleep 0.3
-      env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane run "$pane_id" "$cmd" >/dev/null 2>&1 || echo "警告: pane run $pane_id 重試仍失敗" >&2
-    fi
-  fi
-}
+        if kind == "status":
+            schema_err = validate_status_schema(parsed)
+        elif kind == "ls":
+            schema_err = validate_ls_schema(parsed, require_machine=MACHINE)
+        elif kind == "get":
+            schema_err = validate_get_schema(parsed, expected_address=expected_address)
+        else:
+            raise ValueError(f"unknown kind: {kind}")
 
-plugin_available() {
-  local pid="$1"
-  herdr_json plugin list --json 2>/dev/null | python3 -c "
-import json,sys
-want=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['plugins']:
-    if p['plugin_id']==want:
-      sys.exit(0)
-  sys.exit(1)
-except Exception: sys.exit(1)
-" "$pid" 2>/dev/null
-}
+        if schema_err is not None:
+            last_reason = f"schema error: {schema_err}"
+            log(f"警告: hc {' '.join(hc_args)} 未通過 schema 檢核 ({schema_err})，嘗試 {attempt}/2")
+            continue
+        return parsed, None
 
-open_plugin_pane() {
-  local plugin="$1" entrypoint="$2" target_pane="$3" placement="${4:-split}" direction="${5:-right}"
-  if ! plugin_available "$plugin"; then
-    echo "警告: plugin $plugin 未安裝，跳過" >&2
-    return 0
-  fi
-  if $DRY_RUN; then
-    printf '[dry-run] %s plugin pane open --plugin %s --entrypoint %s --placement %s --target-pane %s --direction %s --no-focus\n' \
-      "$HERDR_BIN" "$plugin" "$entrypoint" "$placement" "$target_pane" "$direction" >&2
-  else
-    echo "  開啟 plugin $plugin/$entrypoint 於 $target_pane 附近 ($placement/$direction) ..." >&2
-    if ! env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" plugin pane open --plugin "$plugin" --entrypoint "$entrypoint" --placement "$placement" --target-pane "$target_pane" --direction "$direction" --no-focus >/dev/null 2>&1; then
-      echo "  (target-pane 方式失敗，改用預設放置)" >&2
-      env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" plugin pane open --plugin "$plugin" --entrypoint "$entrypoint" --placement "$placement" --no-focus >/dev/null 2>&1 || \
-        echo "警告: 開啟 plugin $plugin 失敗" >&2
-    fi
-  fi
-}
+    return None, last_reason
 
-auto_open_openspec_tasks() {
-  local pane_id="$1"
-  local tasks_tab="${2:-4}"
-  if [[ "$OPENSPEC_AUTO_OPEN" != "true" ]]; then
-    echo "  (openspec 自動開啟已停用 --no-openspec-auto-open)" >&2
-    return 0
-  fi
 
-  local ready=false
-  for _ in $(seq 1 10); do
-    local content
-    content="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source recent-unwrapped --lines 30 2>/dev/null || true)"
-    if echo "$content" | grep -qE "No active changes|archived|active|proposal|specs"; then
-      ready=true
-      break
-    fi
-    sleep 0.3
-  done
-  if ! $ready; then
-    echo "警告: openspec pane $pane_id 未在時限內載入，跳過自動開啟" >&2
-    return 0
-  fi
+def in_target_scope(address: str) -> bool:
+    if MACHINE:
+        return address.startswith(f"{MACHINE}/")
+    return "/" not in address
 
-  local active_count=0
-  if command -v openspec >/dev/null 2>&1; then
-    active_count="$(openspec list --json 2>/dev/null | python3 -c "import json,sys; print(len(json.load(sys.stdin).get('changes',[])))" 2>/dev/null || echo 0)"
-  fi
 
-  if $DRY_RUN; then
-    if [[ "$active_count" -gt 0 ]]; then
-      printf '[dry-run] active=%s → %s pane send-text %s "j" && %s pane send-keys %s enter && %s pane send-text %s "%s" (auto-open first active tasks)\n' \
-        "$active_count" "$HERDR_BIN" "$pane_id" "$HERDR_BIN" "$pane_id" "$HERDR_BIN" "$pane_id" "$tasks_tab" >&2
-    else
-      printf '[dry-run] active=%s → show archive/active list view (no auto-open); if collapsed send Space to expand archived\n' "$active_count" >&2
-      printf '[dry-run] %s pane read %s --source recent-unwrapped | grep -q "▸ archived" && %s pane send-text %s " " (expand)\n' \
-        "$HERDR_BIN" "$pane_id" "$HERDR_BIN" "$pane_id" >&2
-    fi
-    return 0
-  fi
+def query_target_snapshot(call_timeout: float = 3.0, enrich_managed: bool = True, hard_deadline=None):
+    """Query full `hc ls --all --json`, verify schema + target machine + hidden_finished,
+    and enrich managed-name records via `hc get <address> --json` when `labels` is absent.
+    Returns (snapshot_dict, error_string_or_None).
+    """
+    data, err = hc_json("ls", ["ls", "--all", "--json"], call_timeout=call_timeout, hard_deadline=hard_deadline)
+    if err is not None:
+        return None, err
 
-  if [[ "$active_count" -gt 0 ]]; then
-    echo "  openspec: 有 $active_count 個 active change → 自動打開第一個 change 的 tasks (tab $tasks_tab)" >&2
-    sleep 0.5
-    env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-text "$pane_id" "j" >/dev/null 2>&1 || true
-    sleep 0.3
-    env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-keys "$pane_id" enter >/dev/null 2>&1 || true
-    sleep 0.6
-    env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-text "$pane_id" "$tasks_tab" >/dev/null 2>&1 || true
-    echo "  已發送自動開啟按鍵至 $pane_id (active → tasks)" >&2
-  else
-    echo "  openspec: 無 active change (active=0) → 顯示 archive/active list view (不自動開 tasks)" >&2
-    # 確保停在 list view：若當前在 detail，Esc 回 list；已在 list 則無作用
-    env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-keys "$pane_id" escape >/dev/null 2>&1 || true
-    sleep 0.3
-    # 檢查並展開被收合的區段，使 archived/active 皆可見
-    # 預設 archived 在啟動時為收合（▸），需送 Space 展開為 ▾
-    local list_content
-    list_content="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source recent-unwrapped --lines 40 2>/dev/null || true)"
-    # archived 收合 → 當前選取應在 archived header，送 Space 展開
-    if echo "$list_content" | grep -q "▸ archived"; then
-      echo "  archived 區段為收合 (▸)，送 Space 展開..." >&2
-      env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-text "$pane_id" " " >/dev/null 2>&1 || true
-      sleep 0.3
-    fi
-    # active 收合（少見，僅當使用者手動收合）→ 需移至 active header 再展開
-    if echo "$list_content" | grep -q "▸ active"; then
-      echo "  active 區段為收合 (▸)，嘗試展開..." >&2
-      # 先回到頂部再展開：k 多次確保選取在最上方 header
-      env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-text "$pane_id" "k" >/dev/null 2>&1 || true
-      sleep 0.2
-      env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-text "$pane_id" "k" >/dev/null 2>&1 || true
-      sleep 0.2
-      # 確認當前內容仍含 ▸ active 再送 Space
-      local recheck
-      recheck="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source recent-unwrapped --lines 40 2>/dev/null || true)"
-      if echo "$recheck" | grep -q "▸ active"; then
-        env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-text "$pane_id" " " >/dev/null 2>&1 || true
-        sleep 0.3
-      fi
-    fi
-    echo "  已停於 list view (active=0，顯示 archive/active)" >&2
-  fi
-}
+    target_terms = []
+    for t in data["terminals"]:
+        if not in_target_scope(t["address"]):
+            continue
+        t_copy = dict(t)
+        if "name" not in t_copy:
+            t_copy["name"] = None
+        if enrich_managed and t_copy["name"] in MANAGED_NAMES and "labels" not in t_copy:
+            full_t, get_err = hc_json(
+                "get",
+                ["get", t_copy["address"], "--json"],
+                call_timeout=call_timeout,
+                hard_deadline=hard_deadline,
+                expected_address=t_copy["address"],
+            )
+            if get_err is not None:
+                return None, f"hc get {t_copy['address']} failed: {get_err}"
+            t_copy["name"] = full_t["name"]
+            t_copy["cwd"] = full_t["cwd"]
+            t_copy["state"] = full_t["state"]
+            t_copy["labels"] = full_t["labels"]
+        elif "labels" not in t_copy:
+            t_copy["labels"] = {}
+        target_terms.append(t_copy)
 
-pane_has_expected_content() {
-  local pane_id="$1"
-  local kind="$2"
-  local content
-  content="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane read "$pane_id" --source visible --lines 30 2>/dev/null || true)"
-  case "$kind" in
-    tree)
-      echo "$content" | grep -q "File Explorer" && return 0
-      echo "$content" | grep -q "Directory: select a file to view" && return 0
-      if echo "$content" | grep -q "⚡"; then
+    return {
+        "hidden_finished": data["hidden_finished"],
+        "machines": data.get("machines", []),
+        "terminals": target_terms,
+    }, None
+
+
+def probe_core_tools():
+    """Probe target CWD and normalize candidate tools to verified executable absolute paths
+    inside the target Core's actual PATH and CWD (no `sh -lc`)."""
+    probe_code = (
+        "import json, os, shutil; "
+        f"cands = {PROBE_CANDIDATES!r}; "
+        "cwd = os.getcwd(); "
+        "tools = {}; "
+        "\nfor n in cands:\n"
+        "    p = shutil.which(n)\n"
+        "    if p:\n"
+        "        ap = os.path.abspath(p)\n"
+        "        tools[n] = ap if (os.path.isfile(ap) and os.access(ap, os.X_OK)) else None\n"
+        "    else:\n"
+        "        tools[n] = None\n"
+        "print(json.dumps({'cwd_ok': os.path.isdir(cwd), 'cwd': cwd, 'tools': tools}))\n"
+    )
+    cmd = [HC_BIN, "exec"] + ON_ARGS + ["--cwd", TARGET_CWD, "--timeout", "5", "--", "python3", "-c", probe_code]
+    rc, out, err = run_with_timeout(cmd, call_timeout=7.0)
+    if rc != 0:
+        return None, f"hc exec 工具探測失敗 (exit={rc}" + (f", stderr={err.strip()}" if err.strip() else "") + ")"
+    if not out.strip():
+        return None, "hc exec 工具探測無輸出"
+    try:
+        data = json.loads(out)
+    except Exception as exc:
+        return None, f"hc exec 工具探測回傳非合法 JSON: {exc}"
+    if not isinstance(data, dict) or not isinstance(data.get("cwd_ok"), bool) or not isinstance(data.get("tools"), dict):
+        return None, f"hc exec 工具探測 JSON 結構無效: {data!r}"
+    tools = data["tools"]
+    for name in PROBE_CANDIDATES:
+        if name not in tools:
+            return None, f"hc exec 工具探測缺少必要工具鍵: {name}"
+        val = tools[name]
+        if val is not None:
+            if not isinstance(val, str) or not val.startswith("/"):
+                return None, f"hc exec 工具探測路徑無效 ({name}={val!r})"
+    return data, None
+
+
+def is_protected_caller(term: dict) -> bool:
+    if MACHINE:
+        return False
+    if EFFECTIVE_SESSION != ORIG_HC_SESSION:
+        return False
+    if not CALLER_TERMINAL_ID:
+        return False
+    return term["address"] == CALLER_TERMINAL_ID
+
+
+def is_managed_same_cwd(term: dict) -> bool:
+    labels = term.get("labels") or {}
+    if labels.get("managed_by") != "init-workspace":
+        return False
+    if norm_cwd(term["cwd"]) != norm_cwd(TARGET_CWD):
+        return False
+    ws_cwd = labels.get("workspace_cwd")
+    if ws_cwd and norm_cwd(ws_cwd) != norm_cwd(TARGET_CWD):
+        return False
+    return True
+
+
+def resolve_spec_bin(spec: dict, probed_tools: dict):
+    if spec["name"] == "shell":
+        return None, True  # shell has no argv and is always available
+    for tool in spec["tools"]:
+        path = probed_tools.get(tool)
+        if path:
+            return path, True
+    return None, False
+
+
+def clear_terminal_item(item: dict) -> bool:
+    """Clear a single scheduled terminal (live or finished) with separate timeout reconciliation."""
+    addr = item["address"]
+    name = item["name"]
+    state = item["state"]
+    need_rm = (state == "finished")
+
+    if state == "live":
+        log(f"清除 live terminal: {name} ({addr})")
+        rc, _out, err = run_with_timeout([HC_BIN, "kill", addr], call_timeout=5.0)
+        if rc == 124:
+            log(f"警告: hc kill {addr} 本機逾時 (124)，重查完整清單進行對帳...")
+            snap, snap_err = query_target_snapshot(call_timeout=5.0, enrich_managed=False)
+            if snap_err is not None or snap["hidden_finished"] != 0:
+                log(f"錯誤: hc kill {addr} 逾時後無法對帳 ({snap_err or 'hidden_finished != 0'})")
+                return False
+            matched = [t for t in snap["terminals"] if t["address"] == addr]
+            if not matched:
+                # Branch A: already disappeared -> skip rm!
+                log(f"對帳確認: {addr} 已自完整清單消失，跳過 hc rm")
+                return True
+            if matched[0]["state"] == "finished":
+                # Branch B: transitioned to finished -> proceed to rm!
+                log(f"對帳確認: {addr} 已轉為 finished，續行 hc rm")
+                need_rm = True
+            else:
+                # Branch C: still live -> failed
+                log(f"錯誤: 對帳結果 {addr} 仍為 live，kill 失敗")
+                return False
+        elif rc != 0:
+            log(f"錯誤: hc kill {addr} 失敗 (exit={rc}" + (f", {err.strip()}" if err.strip() else "") + ")")
+            return False
+        else:
+            # Poll with monotonic clock up to 5.0s for transition to finished or disappearance.
+            poll_deadline = time.monotonic() + 5.0
+            transitioned = False
+            while True:
+                snap, snap_err = query_target_snapshot(call_timeout=3.0, enrich_managed=False, hard_deadline=poll_deadline)
+                if snap_err is None and snap["hidden_finished"] == 0:
+                    matched = [t for t in snap["terminals"] if t["address"] == addr]
+                    if not matched:
+                        # Already disappeared -> skip rm!
+                        return True
+                    if matched[0]["state"] == "finished":
+                        need_rm = True
+                        transitioned = True
+                        break
+                if time.monotonic() >= poll_deadline:
+                    break
+                time.sleep(min(0.2, max(0.0, poll_deadline - time.monotonic())))
+            if not transitioned:
+                log(f"錯誤: 等待 {addr} 轉為 finished 逾時 (5s)")
+                return False
+
+    if need_rm:
+        log(f"移除 finished terminal: {name} ({addr})")
+        rc, _out, err = run_with_timeout([HC_BIN, "rm", addr], call_timeout=5.0)
+        if rc == 124:
+            log(f"警告: hc rm {addr} 本機逾時 (124)，重查完整清單進行對帳...")
+            snap, snap_err = query_target_snapshot(call_timeout=5.0, enrich_managed=False)
+            if snap_err is not None or snap["hidden_finished"] != 0:
+                log(f"錯誤: hc rm {addr} 逾時後無法對帳 ({snap_err or 'hidden_finished != 0'})")
+                return False
+            if any(t["address"] == addr for t in snap["terminals"]):
+                log(f"錯誤: 對帳結果 {addr} 仍存在於清單中，rm 失敗")
+                return False
+            log(f"對帳確認: {addr} 已自完整清單完全消失")
+            return True
+        if rc != 0:
+            log(f"錯誤: hc rm {addr} 失敗 (exit={rc}" + (f", {err.strip()}" if err.strip() else "") + ")")
+            return False
+    return True
+
+
+def auto_open_openspec_tasks(openspec_addr: str, resolved_openspec_cli: str | None) -> bool:
+    """Auto-navigate openspec TUI to first active change's tasks tab within a single
+    absolute monotonic deadline. Returns True on success/clean skip, False on partial failure."""
+    if not OPENSPEC_AUTO_OPEN:
+        log("openspec 自動導覽已停用 (--no-openspec-auto-open)")
+        return True
+
+    if not resolved_openspec_cli:
+        log("警告: 目標 Core 找不到 openspec CLI，停於 list view")
+        return True
+
+    # Query active changes in target CWD via target Core (local 7s / remote 5s).
+    list_cmd = [HC_BIN, "exec"] + ON_ARGS + ["--cwd", TARGET_CWD, "--timeout", "5", "--", resolved_openspec_cli, "list", "--json"]
+    rc, out, err = run_with_timeout(list_cmd, call_timeout=7.0)
+    if rc != 0:
+        log(f"警告: 查詢目標 cwd 之 openspec list --json 失敗或逾時 (exit={rc}" + (f", {err.strip()}" if err.strip() else "") + ")")
+        return False
+    try:
+        list_data = json.loads(out)
+        changes = list_data.get("changes")
+        if not isinstance(changes, list):
+            raise ValueError("missing changes array")
+        active_count = len(changes)
+    except Exception as exc:
+        log(f"警告: 解析 openspec list --json 失敗 ({exc})")
+        return False
+
+    if active_count <= 0:
+        log("openspec: 目標 cwd 無 active change (active=0)，停於 list view")
+        return True
+
+    log(f"openspec: 目標 cwd 有 {active_count} 個 active change，於 {OPENSPEC_NAV_BUDGET:g}s 絕對期限內導覽至 tasks (tab {OPENSPEC_TASKS_TAB})")
+    hard_deadline = time.monotonic() + OPENSPEC_NAV_BUDGET
+    ready_pat = re.compile(r"No active changes|archived|active|proposal|specs|changes|OpenSpec", re.IGNORECASE)
+
+    ready = False
+    consecutive_read_failures = 0
+    while True:
+        if time.monotonic() >= hard_deadline:
+            break
+        rc, out, err = run_with_timeout(
+            [HC_BIN, "read", openspec_addr, "--lines", "30"],
+            call_timeout=3.0,
+            hard_deadline=hard_deadline,
+        )
+        if rc == 124:
+            if time.monotonic() >= hard_deadline:
+                break
+            consecutive_read_failures += 1
+            if consecutive_read_failures >= 2:
+                log(f"警告: hc read {openspec_addr} 連續逾時，提前結束 openspec 導覽")
+                return False
+            continue
+        if rc != 0:
+            consecutive_read_failures += 1
+            # Check if terminal exited early
+            if time.monotonic() < hard_deadline:
+                t_info, t_err = hc_json(
+                    "get",
+                    ["get", openspec_addr, "--json"],
+                    call_timeout=2.0,
+                    hard_deadline=hard_deadline,
+                    expected_address=openspec_addr,
+                )
+                if t_err is None and t_info["state"] == "finished":
+                    log(f"警告: openspec terminal ({openspec_addr}) 已提前結束，停止導覽")
+                    return False
+            if consecutive_read_failures >= 2:
+                log(f"警告: hc read {openspec_addr} 連續失敗 (exit={rc})，停止 openspec 導覽")
+                return False
+            continue
+
+        consecutive_read_failures = 0
+        if ready_pat.search(out):
+            ready = True
+            break
+
+        # Stop early if terminal already exited while showing non-matching output.
+        if time.monotonic() < hard_deadline:
+            t_info, t_err = hc_json(
+                "get",
+                ["get", openspec_addr, "--json"],
+                call_timeout=2.0,
+                hard_deadline=hard_deadline,
+                expected_address=openspec_addr,
+            )
+            if t_err is None and t_info["state"] == "finished":
+                log(f"警告: openspec terminal ({openspec_addr}) 已提前結束，停止導覽")
+                return False
+            rem = hard_deadline - time.monotonic()
+            if rem <= 0:
+                break
+            time.sleep(min(0.25, rem))
+
+    if not ready:
+        log(f"警告: openspec ({openspec_addr}) 未於 {OPENSPEC_NAV_BUDGET:g}s 期限內就緒，跳過自動導覽")
+        return False
+
+    # Send navigation keys (j -> enter -> OPENSPEC_TASKS_TAB) under the SAME hard_deadline.
+    key_steps = [
+        ("j", 0.2),
+        ("enter", 0.4),
+        (OPENSPEC_TASKS_TAB, 0.0),
+    ]
+    for key, pause_after in key_steps:
+        rc, _out, err = run_with_timeout(
+            [HC_BIN, "keys", openspec_addr, key],
+            call_timeout=3.0,
+            hard_deadline=hard_deadline,
+        )
+        if rc != 0:
+            log(f"警告: hc keys {openspec_addr} {key} 失敗或逾時 (exit={rc}" + (f", {err.strip()}" if err.strip() else "") + ")")
+            return False
+        if pause_after > 0:
+            rem = hard_deadline - time.monotonic()
+            if rem <= 0:
+                log("警告: openspec 導覽已達絕對截止時間")
+                return False
+            time.sleep(min(pause_after, rem))
+
+    log(f"openspec: 已完成自動導覽 ({openspec_addr} -> tab {OPENSPEC_TASKS_TAB})")
+    return True
+
+
+def acquire_lock_in_process() -> int:
+    """Safely open per-UID 0700 lock directory (O_NOFOLLOW + fstat UID check BEFORE fchmod)
+    and acquire kernel flock(2) on FD 9 with O_CLOEXEC inside THIS orchestrator process."""
+    my_uid = os.getuid()
+    try:
+        os.mkdir(LOCK_DIR, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        log(f"錯誤: 無法建立鎖目錄 {LOCK_DIR}: {exc}")
+        sys.exit(1)
+
+    dir_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0)
+    try:
+        dir_fd = os.open(LOCK_DIR, dir_flags)
+    except OSError as exc:
+        log(f"錯誤: 拒絕開啟鎖目錄 {LOCK_DIR}（可能為符號連結或無權限）: {exc}")
+        sys.exit(1)
+
+    fname = f"{LOCK_KEY.encode('utf-8').hex()}.lock"
+    lpath = f"{LOCK_DIR}/{fname}"
+    try:
+        dst = os.fstat(dir_fd)
+        if not stat.S_ISDIR(dst.st_mode):
+            log(f"錯誤: 鎖路徑非目錄: {LOCK_DIR}")
+            sys.exit(1)
+        if dst.st_uid != my_uid:
+            log(f"錯誤: 鎖目錄 {LOCK_DIR} 擁有者為 UID {dst.st_uid}（預期 {my_uid}）")
+            sys.exit(1)
+        os.fchmod(dir_fd, 0o700)
+
+        file_flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        try:
+            fd = os.open(fname, file_flags, 0o600, dir_fd=dir_fd)
+        except OSError as exc:
+            log(f"錯誤: 拒絕開啟鎖檔 {lpath}: {exc}")
+            sys.exit(1)
+    finally:
+        os.close(dir_fd)
+
+    fst = os.fstat(fd)
+    if not stat.S_ISREG(fst.st_mode) or fst.st_uid != my_uid:
+        os.close(fd)
+        log(f"錯誤: 鎖檔 {lpath} 非目前 UID ({my_uid}) 擁有之一般檔案")
+        sys.exit(1)
+
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                log(f"錯誤: 無法於 {LOCK_TIMEOUT:g}s 內取得互斥鎖: {lpath}")
+                sys.exit(1)
+            time.sleep(0.05)
+
+    if fd != 9:
+        os.dup2(fd, 9)
+        os.close(fd)
+    os.set_inheritable(9, False)
+    return 9
+
+
+def main() -> int:
+    # 0. Acquire single-process kernel flock(2) on FD 9 (O_CLOEXEC).
+    acquire_lock_in_process()
+
+    # 1. Verify local client core is reachable with strict status schema.
+    _status, st_err = hc_json("status", ["server", "status", "--json"], call_timeout=3.0)
+    if st_err is not None:
+        log(f"錯誤: herdr-core 無法存取或回應異常 ({st_err})；請檢查 `hc server status`")
         return 1
-      fi
-      ;;
-    openspec)
-      if echo "$content" | grep -q "proposal" && echo "$content" | grep -q "specs" && echo "$content" | grep -q "design"; then
-        return 0
-      fi
-      echo "$content" | grep -q "No active changes" && return 0
-      echo "$content" | grep -q "No changes match" && return 0
-      if echo "$content" | grep -q "archived" && echo "$content" | grep -q "codeing-agent-devcontainer"; then
-        return 0
-      fi
-      ;;
-    git)
-      echo "$content" | grep -q "Graph -" && return 0
-      echo "$content" | grep -q "git-igitt" && return 0
-      ;;
-  esac
-  return 1
-}
 
-# ---------- Tab2 原子化重建 ----------
-rebuild_tab2() {
-  local tab_id="$1"
-  echo "== 步驟 2: TAB2 三個 panel (上左/上右/下) ==" >&2
+    # 2. Query full snapshot & validate schema + remote machine connection.
+    snap, ls_err = query_target_snapshot(call_timeout=3.0, enrich_managed=True)
+    if ls_err is not None:
+        log(f"錯誤: 取得目標 terminal 清單失敗 ({ls_err})；請檢查 `hc server status`")
+        return 1
 
-  local TAB2_PANES TAB2_COUNT
-  TAB2_PANES="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab: print(p['pane_id'])
-except Exception: pass
-" "$tab_id" 2>/dev/null || true)"
-  TAB2_COUNT="$(echo "$TAB2_PANES" | grep -c . || true)"
-  TAB2_COUNT="${TAB2_COUNT//[^0-9]/}"
-  [[ -z "$TAB2_COUNT" ]] && TAB2_COUNT=0
+    if snap["hidden_finished"] != 0:
+        log(f"錯誤: hc ls --all 回報 hidden_finished={snap['hidden_finished']} > 0，無法保證完整衝突檢核，中止於變更前")
+        return 1
 
-  # 危險檢查：待關閉集合
-  if is_caller_in_danger "$tab_id" 1; then
-    trigger_detached "TAB2 收斂至 1 將關閉呼叫者 pane"
-  fi
+    # 3. Structured tool & cwd probe via target Core (before ANY mutation).
+    probe, probe_err = probe_core_tools()
+    if probe_err is not None:
+        log(f"錯誤: {probe_err}；中止於任何變更前")
+        return 1
+    if not probe["cwd_ok"]:
+        log(f"錯誤: 目標工作目錄不存在或無法存取: {TARGET_CWD}")
+        return 1
+    probed_tools = probe["tools"]
 
-  if $DRY_RUN; then
-    echo "  [dry-run] 將在 TAB2 ($tab_id) 強制重建: 清空 → 下切(2:1) + 右切 → 3 pane" >&2
-    # 模擬錨點覆蓋檢查
-    local _dry_anchor
-    _dry_anchor="$(echo "$TAB2_PANES" | head -n1)"
-    if [[ -n "$_dry_anchor" ]] && is_anchor_in_danger "$_dry_anchor"; then
-      printf '[dry-run] 將卸載至背景: %s --internal-detached %s (原因: 錨點 %s 將被內容覆蓋)\n' "$_SCRIPT_PATH" "${ORIG_ARGS[*]}" "$_dry_anchor" >&2
-    fi
-    printf '[dry-run] %s pane close (收斂至1) → pane split down 0.666 → pane split right 0.76 → 注入 tree/openspec/git\n' "$HERDR_BIN" >&2
+    resolved_bins = {}
+    tool_available = {}
+    for spec in MANAGED_SPECS:
+        b, ok = resolve_spec_bin(spec, probed_tools)
+        resolved_bins[spec["name"]] = b
+        tool_available[spec["name"]] = ok
+
+    # 4. Whole-set Preflight (ZERO mutations).
+    unauthorized_conflicts = []
+    irreplaceable_conflicts = []
+    clear_queue = []
+    kept_live_names = set()
+
+    terms_by_name = {name: [] for name in MANAGED_NAMES}
+    for t in snap["terminals"]:
+        tname = t.get("name")
+        if tname in terms_by_name:
+            terms_by_name[tname].append(t)
+
+    for spec in MANAGED_SPECS:
+        name = spec["name"]
+        records = terms_by_name[name]
+        for t in records:
+            same_managed = is_managed_same_cwd(t)
+            protected = is_protected_caller(t)
+
+            if same_managed:
+                if t["state"] == "live":
+                    if RESET:
+                        if protected:
+                            log(f"警告: 略過受保護之呼叫者 terminal: {name} ({t['address']})")
+                            kept_live_names.add(name)
+                        elif tool_available[name]:
+                            clear_queue.append({
+                                "address": t["address"],
+                                "name": name,
+                                "state": "live",
+                                "is_cross_cwd": False,
+                            })
+                        else:
+                            log(f"警告: {name} 工具缺失，--reset 保留既有同 cwd live terminal ({t['address']})")
+                            kept_live_names.add(name)
+                    else:
+                        kept_live_names.add(name)
+                else:
+                    # same-cwd managed finished record -> schedule rm
+                    clear_queue.append({
+                        "address": t["address"],
+                        "name": name,
+                        "state": "finished",
+                        "is_cross_cwd": False,
+                    })
+            else:
+                # Cross-cwd OR unmanaged (live OR finished) conflict!
+                labels = t.get("labels") or {}
+                reason = (
+                    f"非受管 (managed_by={labels.get('managed_by')!r})"
+                    if labels.get("managed_by") != "init-workspace"
+                    else f"跨 cwd (目前={t['cwd']}, 目標={TARGET_CWD})"
+                )
+                desc = f"{name} ({t['address']}, state={t['state']}, {reason})"
+                if not (RESET and FORCE):
+                    unauthorized_conflicts.append(desc)
+                else:
+                    if protected:
+                        irreplaceable_conflicts.append(f"{desc} — 為受保護之呼叫者 terminal，無法替換")
+                    elif not tool_available[name]:
+                        irreplaceable_conflicts.append(f"{desc} — 目標 Core 缺少 {name} 所需工具，無法替換")
+                    else:
+                        clear_queue.append({
+                            "address": t["address"],
+                            "name": name,
+                            "state": t["state"],
+                            "is_cross_cwd": True,
+                        })
+
+    if unauthorized_conflicts:
+        log("錯誤: 預檢偵測到未授權同名衝突（未執行任何變更；如確認要覆蓋請使用 --reset --force）:")
+        for c in unauthorized_conflicts:
+            log(f"  - {c}")
+        return 1
+
+    if irreplaceable_conflicts:
+        log("錯誤: 預檢偵測到無法替換之跨 cwd / 非受管衝突（未執行任何變更，避免產生混合 cwd 工作區）:")
+        for c in irreplaceable_conflicts:
+            log(f"  - {c}")
+        return 1
+
+    # 5. Stage 1 — Clear Phase.
+    has_error = False
+    blocked_names = set()
+    # Clear cross-cwd items first so any failure aborts immediately before Stage 2.
+    ordered_clear = [i for i in clear_queue if i["is_cross_cwd"]] + [i for i in clear_queue if not i["is_cross_cwd"]]
+    for item in ordered_clear:
+        ok = clear_terminal_item(item)
+        if not ok:
+            if item["is_cross_cwd"]:
+                log(f"錯誤: 跨 cwd / 非受管項目 {item['name']} ({item['address']}) 清除失敗，中止並不進入建立階段")
+                return 1
+            log(f"警告: 同 cwd 項目 {item['name']} ({item['address']}) 清除失敗，禁止重建該名稱")
+            blocked_names.add(item["name"])
+            has_error = True
+
+    # Refresh pre-create snapshot strictly if Stage 1 performed any changes, and
+    # re-verify whole-set conflict freedom (catches new cross-cwd/unmanaged items created mid-clear).
+    current_addresses = {t["address"] for t in snap["terminals"]}
+    if ordered_clear:
+        post_clear_snap, post_err = query_target_snapshot(call_timeout=5.0, enrich_managed=True)
+        if post_err is not None or post_clear_snap["hidden_finished"] != 0:
+            reason = post_err if post_err is not None else f"hidden_finished={post_clear_snap['hidden_finished']} != 0"
+            log(f"錯誤: 階段一清除後無法取得完整快照以驗證清除狀態 ({reason})，中止並不進入建立階段")
+            return 1
+        post_addrs = {t["address"] for t in post_clear_snap["terminals"]}
+        lingering_cross = [i["address"] for i in ordered_clear if i["is_cross_cwd"] and i["address"] in post_addrs]
+        if lingering_cross:
+            log(f"錯誤: 階段一後跨 cwd / 非受管項目仍存在 ({', '.join(lingering_cross)})，中止並不進入建立階段")
+            return 1
+        post_conflicts = []
+        for t in post_clear_snap["terminals"]:
+            tname = t.get("name")
+            if tname in MANAGED_NAMES and not is_managed_same_cwd(t):
+                post_conflicts.append(f"{tname} ({t['address']}, state={t['state']}, cwd={t['cwd']})")
+        if post_conflicts:
+            log("錯誤: 階段一清除後偵測到新的跨 cwd / 非受管同名衝突，中止並不進入建立階段:")
+            for pc in post_conflicts:
+                log(f"  - {pc}")
+            return 1
+        current_addresses = post_addrs
+
+    # 6. Stage 2 — Create Phase.
+    expected_live_names = set(kept_live_names)
+    newly_created_addrs = {}
+
+    for spec in MANAGED_SPECS:
+        name = spec["name"]
+        role = spec["role"]
+        if name in kept_live_names:
+            log(f"已存在同 cwd 受管 live terminal，略過: {name}")
+            continue
+        if name in blocked_names:
+            log(f"警告: {name} 於階段一清除失敗，略過建立")
+            continue
+        if not tool_available[name]:
+            log(f"警告: 目標 Core 缺少工具 ({'/'.join(spec['tools'])})，降級略過: {name}")
+            continue
+
+        pre_addrs = set(current_addresses)
+        run_cmd = [
+            HC_BIN, "run", "--bg", "--no-parent", "--no-notify",
+            "--name", name,
+        ] + ON_ARGS + [
+            "--cwd", TARGET_CWD,
+            "--label", "managed_by=init-workspace",
+            "--label", f"role={role}",
+            "--label", f"workspace_cwd={TARGET_CWD}",
+        ]
+        if name != "shell":
+            run_cmd += ["--", resolved_bins[name]] + spec["args"]
+
+        log(f"建立 terminal: {name}" + (f" ({resolved_bins[name]})" if name != "shell" else " (Core 預設 shell)"))
+        rc, out, err = run_with_timeout(run_cmd, call_timeout=10.0)
+        created_addr = None
+
+        if rc == 124:
+            log(f"警告: hc run {name} 本機逾時 (124)，重查完整清單進行對帳（絕不盲目重送）...")
+            rec_snap, rec_err = query_target_snapshot(call_timeout=5.0, enrich_managed=True)
+            if rec_err is not None or rec_snap["hidden_finished"] != 0:
+                log(f"錯誤: hc run {name} 逾時後無法對帳 ({rec_err or 'hidden_finished != 0'})")
+                has_error = True
+                continue
+            current_addresses = {t["address"] for t in rec_snap["terminals"]}
+            for t in rec_snap["terminals"]:
+                labels = t.get("labels") or {}
+                if (
+                    t["state"] == "live"
+                    and t.get("name") == name
+                    and t["address"] not in pre_addrs
+                    and labels.get("managed_by") == "init-workspace"
+                    and labels.get("role") == role
+                    and norm_cwd(t["cwd"]) == norm_cwd(TARGET_CWD)
+                    and norm_cwd(labels.get("workspace_cwd", "")) == norm_cwd(TARGET_CWD)
+                ):
+                    created_addr = t["address"]
+                    break
+            if created_addr:
+                log(f"對帳確認: {name} 已成功建立 ({created_addr})")
+            else:
+                log(f"錯誤: 對帳未發現符合標籤與 cwd 之新建 live terminal: {name}")
+                has_error = True
+                continue
+        elif rc != 0:
+            log(f"錯誤: hc run {name} 失敗 (exit={rc}" + (f", {err.strip()}" if err.strip() else "") + ")")
+            has_error = True
+            continue
+        else:
+            # Parse created address from JSON output when available.
+            if out.strip():
+                try:
+                    ro = json.loads(out)
+                    if isinstance(ro, dict) and isinstance(ro.get("address"), str) and ro["address"]:
+                        created_addr = ro["address"]
+                except Exception:
+                    pass
+            if not created_addr:
+                # Resolve newly created address via ls
+                post_run_snap, post_run_err = query_target_snapshot(call_timeout=5.0, enrich_managed=False)
+                if post_run_err is None:
+                    current_addresses = {t["address"] for t in post_run_snap["terminals"]}
+                    for t in post_run_snap["terminals"]:
+                        if t["state"] == "live" and t.get("name") == name and t["address"] not in pre_addrs:
+                            created_addr = t["address"]
+                            break
+            if created_addr:
+                current_addresses.add(created_addr)
+
+        expected_live_names.add(name)
+        if created_addr:
+            newly_created_addrs[name] = created_addr
+
+        # OpenSpec auto-open navigation right after creating openspec terminal.
+        if name == "openspec" and created_addr:
+            nav_ok = auto_open_openspec_tasks(created_addr, probed_tools.get("openspec"))
+            if not nav_ok:
+                has_error = True
+
+    # 7. Final Snapshot & Strict Consistency Verification.
+    final_snap, final_err = query_target_snapshot(call_timeout=5.0, enrich_managed=True)
+    if final_err is not None or final_snap["hidden_finished"] != 0:
+        reason = final_err if final_err is not None else f"hidden_finished={final_snap['hidden_finished']} != 0"
+        log(f"錯誤: 結果未驗證 — 無法取得或驗證最終 hc ls 快照 ({reason})")
+        return 1
+
+    log("最終目標 terminals 快照:")
+    for t in final_snap["terminals"]:
+        log(f"  - {t['address']} name={t.get('name') or '-'} state={t['state']} cwd={t['cwd']}")
+
+    # Verify exact managed set consistency (no unmanaged/cross-cwd, no stale finished, no duplicate/extra live).
+    final_managed_live = set()
+    consistency_errors = []
+    for t in final_snap["terminals"]:
+        tname = t.get("name")
+        if tname not in MANAGED_NAMES:
+            continue
+        if not is_managed_same_cwd(t):
+            consistency_errors.append(
+                f"偵測到異常或延遲生效之非預期項目: {tname} ({t['address']}, state={t['state']}, cwd={t['cwd']})"
+            )
+            continue
+        if t["state"] == "finished":
+            consistency_errors.append(
+                f"偵測到未清理或提前結束之同 cwd 受管 finished 記錄: {tname} ({t['address']})"
+            )
+            continue
+        if t["state"] == "live":
+            if tname in final_managed_live:
+                consistency_errors.append(
+                    f"偵測到重複之同 cwd 受管 live terminal: {tname} ({t['address']})"
+                )
+            elif tname not in expected_live_names:
+                consistency_errors.append(
+                    f"偵測到非預期之額外同 cwd 受管 live terminal: {tname} ({t['address']})"
+                )
+            else:
+                final_managed_live.add(tname)
+
+    for exp_name in sorted(expected_live_names):
+        if exp_name not in final_managed_live:
+            consistency_errors.append(f"預期為 live 之受管 terminal 未出現於最終快照: {exp_name}")
+
+    if consistency_errors:
+        log("錯誤: 結果未驗證 — 最終快照核對發現不一致:")
+        for ce in consistency_errors:
+            log(f"  - {ce}")
+        return 1
+
+    if has_error:
+        log("警告: 工作區未完整初始化（部分操作失敗或逾時），回傳非零退出碼")
+        return 1
+
+    log(f"完成: 已就緒 {len(final_managed_live)} 個受管 live terminals ({', '.join(sorted(final_managed_live))})")
     return 0
-  fi
 
-  if [[ "$TAB2_COUNT" -ne 1 ]]; then
-    echo "  TAB2 目前 $TAB2_COUNT pane，強制重建為標準 3 pane..." >&2
-  else
-    echo "  TAB2 強制重建 (即便已有 3 pane 也重建)..." >&2
-  fi
 
-  # 收斂到 1（已做呼叫者檢查）
-  ensure_tab_pane_count "$tab_id" 1
-  sleep 0.3
-  TAB2_PANES="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab: print(p['pane_id'])
-except Exception: pass
-" "$tab_id" 2>/dev/null || true)"
-  TAB2_COUNT=1
-  if [[ -z "$TAB2_PANES" ]]; then
-    echo "  TAB2 沒有可用 pane，嘗試新建..." >&2
-    local NEW_JSON
-    NEW_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane create --tab "$tab_id" --cwd "$CWD" 2>&1)" || NEW_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --tab "$tab_id" --cwd "$CWD" 2>&1)" || true
-    TAB2_PANES="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab: print(p['pane_id'])
-except Exception: pass
-" "$tab_id" 2>/dev/null || true)"
-  fi
-  local TOP_LEFT
-  TOP_LEFT="$(echo "$TAB2_PANES" | head -n1)"
-  if [[ -z "$TOP_LEFT" ]]; then
-    echo "警告: TAB2 仍無法取得基準 pane，跳過 TAB2" >&2
-    HAS_ERROR=true
-    return 1
-  fi
-  echo "  以 $TOP_LEFT 為基準建立佈局..." >&2
-
-  # 檢查錨點覆蓋危險（呼叫者為錨點且後續將被內容覆蓋）
-  if is_anchor_in_danger "$TOP_LEFT"; then
-    trigger_detached "錨點 $TOP_LEFT 將被內容覆蓋 (herdr-file-viewer/plugin)"
-  fi
-
-  # 1) 向下分割
-  echo "  1) 分割下方 pane..." >&2
-  local DOWN_JSON BOTTOM
-  DOWN_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --pane "$TOP_LEFT" --direction down --ratio 0.666 --cwd "$CWD" --no-focus 2>&1)" || {
-    echo "警告: 分割下方 pane 失敗: $DOWN_JSON" >&2
-    # 先檢查是否實際已建立 (避免盲目重試多建 pane)
-    sleep 0.5
-    local _cur_cnt
-    _cur_cnt="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try: print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))
-except Exception: print(0)
-" "$tab_id" 2>/dev/null || echo 0)"
-    if [[ "$_cur_cnt" -ge 2 ]]; then
-      echo "  首次分割可能已生效 (目前 $_cur_cnt pane)，跳過重試" >&2
-      BOTTOM="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  panes=[p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]
-  # 取最新的 pane (非 TOP_LEFT)
-  for p in panes:
-    if p['pane_id']!=sys.argv[2]: print(p['pane_id']); break
-except Exception: pass
-" "$tab_id" "$TOP_LEFT" 2>/dev/null || true)"
-      DOWN_JSON="{\"result\":{\"pane\":{\"pane_id\":\"$BOTTOM\"}}}"
-    else
-      wait_pane_ready "$TOP_LEFT"
-      DOWN_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --pane "$TOP_LEFT" --direction down --ratio 0.666 --cwd "$CWD" --no-focus 2>&1)" || echo "警告: 重試分割下方 pane 仍失敗: $DOWN_JSON" >&2
-    fi
-  }
-  BOTTOM="$(printf '%s' "$DOWN_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['pane']['pane_id'])" 2>/dev/null || true)"
-  if [[ -n "$BOTTOM" ]]; then
-    # 驗證新 pane 出現在 pane list
-    local _found
-    _found="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-pid=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['pane_id']==pid: print('1'); sys.exit(0)
-except Exception: pass
-print('0')
-" "$BOTTOM" 2>/dev/null || echo 0)"
-    if [[ "$_found" != "1" ]]; then
-      sleep 0.5
-      local _verify_cnt
-      _verify_cnt="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try: print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))
-except Exception: print(0)
-" "$tab_id" 2>/dev/null || echo 0)"
-      if [[ "$_verify_cnt" -ge 2 ]]; then
-        echo "  下方 pane 可能已建立但未及時顯示 (目前 $_verify_cnt pane)，跳過重試" >&2
-        BOTTOM="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-top=sys.argv[2]
-try:
-  panes=[p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]
-  for p in panes:
-    if p['pane_id']!=top: print(p['pane_id']); break
-except Exception: pass
-" "$tab_id" "$TOP_LEFT" 2>/dev/null || echo "$BOTTOM")"
-      else
-        echo "警告: 下方 pane $BOTTOM 未出現在 pane list，重試..." >&2
-        wait_pane_ready "$TOP_LEFT"
-        DOWN_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --pane "$TOP_LEFT" --direction down --ratio 0.666 --cwd "$CWD" --no-focus 2>&1)" || true
-        BOTTOM="$(printf '%s' "$DOWN_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['pane']['pane_id'])" 2>/dev/null || echo "$BOTTOM")"
-      fi
-    fi
-  fi
-  echo "    下方 pane: $BOTTOM" >&2
-
-  # 2) 向右分割
-  echo "  2) 分割右上 pane..." >&2
-  local RIGHT_JSON TOP_RIGHT
-  RIGHT_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --pane "$TOP_LEFT" --direction right --ratio 0.76 --cwd "$CWD" --no-focus 2>&1)" || {
-    echo "警告: 分割右上 pane 失敗: $RIGHT_JSON" >&2
-    sleep 0.5
-    local _cur_cnt2
-    _cur_cnt2="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try: print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))
-except Exception: print(0)
-" "$tab_id" 2>/dev/null || echo 0)"
-    if [[ "$_cur_cnt2" -ge 3 ]]; then
-      echo "  首次分割可能已生效 (目前 $_cur_cnt2 pane)，跳過重試" >&2
-      TOP_RIGHT="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-top=sys.argv[2]
-bot=sys.argv[3]
-try:
-  panes=[p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]
-  for p in panes:
-    if p['pane_id'] not in (top, bot): print(p['pane_id']); break
-except Exception: pass
-" "$tab_id" "$TOP_LEFT" "$BOTTOM" 2>/dev/null || true)"
-      RIGHT_JSON="{\"result\":{\"pane\":{\"pane_id\":\"$TOP_RIGHT\"}}}"
-    else
-      wait_pane_ready "$TOP_LEFT"
-      RIGHT_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --pane "$TOP_LEFT" --direction right --ratio 0.76 --cwd "$CWD" --no-focus 2>&1)" || echo "警告: 重試分割右上 pane 仍失敗: $RIGHT_JSON" >&2
-    fi
-  }
-  TOP_RIGHT="$(printf '%s' "$RIGHT_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['pane']['pane_id'])" 2>/dev/null || true)"
-  if [[ -n "$TOP_RIGHT" ]]; then
-    local _found2
-    _found2="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-pid=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['pane_id']==pid: print('1'); sys.exit(0)
-except Exception: pass
-print('0')
-" "$TOP_RIGHT" 2>/dev/null || echo 0)"
-    if [[ "$_found2" != "1" ]]; then
-      sleep 0.5
-      local _verify_cnt2
-      _verify_cnt2="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try: print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))
-except Exception: print(0)
-" "$tab_id" 2>/dev/null || echo 0)"
-      if [[ "$_verify_cnt2" -ge 3 ]]; then
-        echo "  右上 pane 可能已建立但未及時顯示 (目前 $_verify_cnt2 pane)，跳過重試" >&2
-        TOP_RIGHT="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-top=sys.argv[2]
-bot=sys.argv[3]
-try:
-  panes=[p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]
-  for p in panes:
-    if p['pane_id'] not in (top, bot): print(p['pane_id']); break
-except Exception: pass
-" "$tab_id" "$TOP_LEFT" "$BOTTOM" 2>/dev/null || echo "$TOP_RIGHT")"
-      else
-        echo "警告: 右上 pane $TOP_RIGHT 未出現在 pane list，重試..." >&2
-        wait_pane_ready "$TOP_LEFT"
-        RIGHT_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --pane "$TOP_LEFT" --direction right --ratio 0.76 --cwd "$CWD" --no-focus 2>&1)" || true
-        TOP_RIGHT="$(printf '%s' "$RIGHT_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['pane']['pane_id'])" 2>/dev/null || echo "$TOP_RIGHT")"
-      fi
-    fi
-  fi
-  echo "    右上 pane: $TOP_RIGHT  左上: $TOP_LEFT  下方: $BOTTOM" >&2
-
-  # 3) 注入內容
-  echo "  3) 上左 ($TOP_LEFT) → tree view (herdr-file-viewer)" >&2
-  if plugin_available herdr-file-viewer; then
-    local FV_BIN=""
-    local FV_ROOT
-    FV_ROOT="$(herdr_json plugin list --json 2>/dev/null | python3 -c "
-import json,sys
-try:
-  for p in json.load(sys.stdin)['result']['plugins']:
-    if p['plugin_id']=='herdr-file-viewer':
-      print(p['plugin_root']); break
-except Exception: pass
-" 2>/dev/null || true)"
-    if [[ -n "$FV_ROOT" && -x "$FV_ROOT/target/release/herdr-file-viewer" ]]; then
-      FV_BIN="$FV_ROOT/target/release/herdr-file-viewer"
-    fi
-    if [[ -n "$FV_BIN" ]]; then
-      # 以 HERDR_PLUGIN_CONFIG_DIR 注入設定目錄，確保讀取 config.toml
-      local FV_CONFIG_DIR
-      FV_CONFIG_DIR="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" plugin config-dir herdr-file-viewer 2>/dev/null || echo "/opt/herdr/plugins/config/herdr-file-viewer")"
-      if [[ -z "$FV_CONFIG_DIR" ]]; then
-        FV_CONFIG_DIR="/opt/herdr/plugins/config/herdr-file-viewer"
-      fi
-      echo "  注入 HERDR_PLUGIN_CONFIG_DIR=$FV_CONFIG_DIR 啟動 $FV_BIN (讀取 config.toml: baseline/syntax)" >&2
-      # 關鍵修復：TOP_LEFT 可能是重建前的倖存者，仍跑著舊的 herdr-file-viewer TUI。
-      # 若直接 pane run，指令會送進 TUI 的 stdin 而非 shell，導致 view 沒出來。
-      # 先確保回到 shell 提示符，再注入
-      ensure_pane_shell_ready "$TOP_LEFT" 4
-      run_in_pane "$TOP_LEFT" "HERDR_PLUGIN_CONFIG_DIR=\"$FV_CONFIG_DIR\" \"$FV_BIN\""
-      sleep 0.5
-      if ! verify_pane_content "$TOP_LEFT" tree 3000; then
-        echo "  ⚠ tree view 未出現，重試 (先重置 pane)..." >&2
-        ensure_pane_shell_ready "$TOP_LEFT" 4
-        env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane send-keys "$TOP_LEFT" enter >/dev/null 2>&1 || true
-        sleep 0.2
-        run_in_pane "$TOP_LEFT" "HERDR_PLUGIN_CONFIG_DIR=\"$FV_CONFIG_DIR\" \"$FV_BIN\""
-        sleep 0.5
-        if ! verify_pane_content "$TOP_LEFT" tree 2000; then
-          echo "警告: tree view 仍未出現 (pane $TOP_LEFT 保持 shell)" >&2
-          HAS_ERROR=true
-        else
-          echo "  重試後 tree view 已出現" >&2
-        fi
-      fi
-    else
-      open_plugin_pane herdr-file-viewer file-viewer "$TOP_LEFT" split right
-      sleep 0.5
-      # 基於實際 pane list 數量而非固定閾值處理多餘 pane
-      local NEW_COUNT
-      NEW_COUNT="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try: print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))
-except Exception: print(0)
-" "$tab_id" 2>/dev/null || echo 0)"
-      if [[ "$NEW_COUNT" -gt 3 ]]; then
-        echo "警告: plugin 另開了新 pane，實際數量 $NEW_COUNT >3，關閉多餘空 pane $TOP_LEFT" >&2
-        env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane close "$TOP_LEFT" >/dev/null 2>&1 || true
-        TOP_LEFT="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab and 'Files' in p.get('label','')+p.get('terminal_title',''):
-      print(p['pane_id']); break
-except Exception: pass
-" "$tab_id" 2>/dev/null || echo "$TOP_LEFT")"
-      fi
-    fi
-  else
-    echo "  herdr-file-viewer 不可用，保持 shell" >&2
-  fi
-
-  echo "  4) 上右 ($TOP_RIGHT) → openspec" >&2
-  if plugin_available herdr-openspec; then
-    local OS_ROOT
-    OS_ROOT="$(herdr_json plugin list --json 2>/dev/null | python3 -c "
-import json,sys
-try:
-  for p in json.load(sys.stdin)['result']['plugins']:
-    if p['plugin_id']=='herdr-openspec':
-      print(p['plugin_root']); break
-except Exception: pass
-" 2>/dev/null || true)"
-    if [[ -n "$OS_ROOT" && -x "$OS_ROOT/target/release/herdr-openspec" ]] && ! $DRY_RUN; then
-      run_in_pane "$TOP_RIGHT" "$OS_ROOT/target/release/herdr-openspec ui"
-      sleep 0.8
-      auto_open_openspec_tasks "$TOP_RIGHT" "$OPENSPEC_TASKS_TAB"
-    else
-      open_plugin_pane herdr-openspec dashboard "$TOP_RIGHT" split right
-      sleep 0.8
-      local _actual_openspec_pane
-      _actual_openspec_pane="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  candidates=[p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]
-  for p in candidates:
-    if 'openspec' in p.get('label','').lower() or 'OpenSpec' in p.get('terminal_title',''):
-      print(p['pane_id']); break
-  else:
-    print(sys.argv[2] if len(sys.argv)>2 else '')
-except Exception: pass
-" "$tab_id" "$TOP_RIGHT" 2>/dev/null || echo "$TOP_RIGHT")"
-      if [[ -n "$_actual_openspec_pane" ]]; then
-        auto_open_openspec_tasks "$_actual_openspec_pane" "$OPENSPEC_TASKS_TAB"
-      fi
-    fi
-  else
-    echo "  herdr-openspec 不可用，保持 shell" >&2
-  fi
-
-  echo "  5) 下方 ($BOTTOM) → git-igitt" >&2
-  local GIT_CMD=""
-  for cand in git-igitt git-igtii git-graph; do
-    if command -v "$cand" >/dev/null 2>&1; then GIT_CMD="$cand"; break; fi
-  done
-  if [[ -z "$GIT_CMD" ]]; then GIT_CMD="git-igitt"; fi
-  for _i in 1 2 3; do
-    if herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | grep -q "$BOTTOM"; then break; fi
-    sleep 0.3
-  done
-  # 檢查 git 指令是否存在
-  if command -v "$GIT_CMD" >/dev/null 2>&1; then
-    run_in_pane "$BOTTOM" "$GIT_CMD"
-    sleep 0.5
-    if ! verify_pane_content "$BOTTOM" git 2000; then
-      echo "  ⚠ git view 未出現，重試..." >&2
-      ensure_pane_shell_ready "$BOTTOM" 2
-      run_in_pane "$BOTTOM" "$GIT_CMD"
-      sleep 0.5
-    fi
-  else
-    echo "警告: $GIT_CMD 不可用，保持 shell" >&2
-  fi
-
-  # 重新命名
-  env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane rename "$TOP_LEFT" "tree"  >/dev/null 2>&1 || true
-  env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane rename "$TOP_RIGHT" "openspec" >/dev/null 2>&1 || true
-  env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane rename "$BOTTOM" "git" >/dev/null 2>&1 || true
-
-  # 檢查多餘 pane
-  local FINAL_COUNT
-  FINAL_COUNT="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try: print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))
-except Exception: print(0)
-" "$tab_id" 2>/dev/null || echo 0)"
-  if [[ "$FINAL_COUNT" -gt 3 ]]; then
-    echo "警告: TAB2 最終數量 $FINAL_COUNT >3，基於實際數量關閉多餘 pane" >&2
-    ensure_tab_pane_count "$tab_id" 3
-  elif [[ "$FINAL_COUNT" -lt 3 ]]; then
-    echo "警告: TAB2 最終數量 $FINAL_COUNT <3，未完整復原" >&2
-    HAS_ERROR=true
-  fi
-}
-
-main() {
-  # 偵測呼叫者
-  detect_caller_pane
-
-  # 鎖
-  if ! $DRY_RUN; then
-    if ! acquire_lock; then
-      echo "錯誤: 無法取得鎖 (等待 10s 逾時)，請稍後重試" >&2
-      exit 1
-    fi
-  fi
-  
-  echo "→ 目標 workspace: $WORKSPACE (caller=$CALLER_PANE) (cwd=$CWD) reset=$RESET dry-run=$DRY_RUN" >&2
-  if [[ -n "${_INIT_WORKSPACE_DETACHED:-}" ]]; then
-    echo "  (Detached 模式: _INIT_WORKSPACE_DETACHED=1，已脫離呼叫者)" >&2
-  fi
-
-  # 解析 tab 列表
-  echo "== 步驟 0: 確保 3 個 tab ==" >&2
-  local TABS=()
-  mapfile -t TABS < <(ensure_tabs)
-  if [[ ${#TABS[@]} -lt 3 ]]; then
-    if $DRY_RUN; then
-      echo "  [dry-run] 目前只有 ${#TABS[@]} 個 tab，模擬補齊至 3 個" >&2
-      while [[ ${#TABS[@]} -lt 3 ]]; do
-        TABS+=("w1:tX-dryrun-${#TABS[@]}")
-      done
-    else
-      echo "警告: 無法建立 3 個 tab (目前 ${#TABS[@]})，未完整復原" >&2
-      HAS_ERROR=true
-    fi
-  fi
-  local TAB1="${TABS[0]}"
-  local TAB2="${TABS[1]}"
-  local TAB3="${TABS[2]}"
-  echo "  TAB1=$TAB1  TAB2=$TAB2  TAB3=$TAB3" >&2
-
-  label_tab "$TAB1" "① agents"
-  label_tab "$TAB2" "② plugins+git"
-  label_tab "$TAB3" "③ shell"
-
-  # ---- TAB1: 左右兩個 agent ----
-  echo "== 步驟 1: TAB1 左右兩個 agent ==" >&2
-  local TAB1_PANES TAB1_PANE_COUNT
-  TAB1_PANES="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  panes=[p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]
-  for p in panes: print(p['pane_id'])
-except Exception: pass
-" "$TAB1" 2>/dev/null || true)"
-  TAB1_PANE_COUNT="$(echo "$TAB1_PANES" | grep -c . || true)"
-  TAB1_PANE_COUNT="${TAB1_PANE_COUNT//[^0-9]/}"
-  [[ -z "$TAB1_PANE_COUNT" ]] && TAB1_PANE_COUNT=0
-
-  # RESET 模式下多餘 pane 收斂（納入呼叫者脫離檢查）
-  if $RESET && [[ "$TAB1_PANE_COUNT" -gt 1 ]]; then
-    if is_caller_in_danger "$TAB1" 1; then
-      trigger_detached "TAB1 RESET 收斂將關閉呼叫者"
-    fi
-    ensure_tab_pane_count "$TAB1" 1
-    TAB1_PANES="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab: print(p['pane_id'])
-except Exception: pass
-" "$TAB1" 2>/dev/null || true)"
-    TAB1_PANE_COUNT=1
-  elif [[ "$TAB1_PANE_COUNT" -gt 2 ]]; then
-    # 無論是否 RESET，多餘 pane 皆收斂（呼叫者保護）
-    if is_caller_in_danger "$TAB1" 2; then
-      trigger_detached "TAB1 多餘 pane 收斂將關閉呼叫者"
-    fi
-    ensure_tab_pane_count "$TAB1" 2
-    TAB1_PANES="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab: print(p['pane_id'])
-except Exception: pass
-" "$TAB1" 2>/dev/null || true)"
-    TAB1_PANE_COUNT="$(echo "$TAB1_PANES" | grep -c . || true)"
-    TAB1_PANE_COUNT="${TAB1_PANE_COUNT//[^0-9]/}"
-  fi
-
-  local TAB1_LEFT TAB1_RIGHT
-  TAB1_LEFT="$(echo "$TAB1_PANES" | head -n1)"
-  if [[ -z "$TAB1_LEFT" ]]; then
-    echo "警告: TAB1 沒有 pane，未完整復原" >&2
-    HAS_ERROR=true
-  else
-    if [[ "$TAB1_PANE_COUNT" -eq 1 ]]; then
-      echo "  TAB1 只有 1 pane，分割出右側 pane..." >&2
-      if $DRY_RUN; then
-        printf '[dry-run] %s pane split --pane %s --direction right --cwd %s --no-focus\n' "$HERDR_BIN" "$TAB1_LEFT" "$CWD" >&2
-        TAB1_RIGHT="w1:pX(dry-run)"
-      else
-        if is_anchor_in_danger "$TAB1_LEFT"; then
-          # 雖然分割不會覆蓋錨點內容，但右 pane 重建可能涉及關閉，保持檢查
-          :
-        fi
-        local NEW_JSON
-        NEW_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --pane "$TAB1_LEFT" --direction right --ratio 0.666 --cwd "$CWD" --no-focus 2>&1)" || {
-          echo "警告: 分割 TAB1 失敗: $NEW_JSON" >&2
-          sleep 0.5
-          local _tab1_cnt
-          _tab1_cnt="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try: print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))
-except Exception: print(0)
-" "$TAB1" 2>/dev/null || echo 0)"
-          if [[ "$_tab1_cnt" -ge 2 ]]; then
-            echo "  TAB1 分割可能已生效 (目前 $_tab1_cnt pane)，跳過重試" >&2
-            TAB1_RIGHT="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-left=sys.argv[2]
-try:
-  panes=[p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]
-  for p in panes:
-    if p['pane_id']!=left: print(p['pane_id']); break
-except Exception: pass
-" "$TAB1" "$TAB1_LEFT" 2>/dev/null || true)"
-            NEW_JSON="{\"result\":{\"pane\":{\"pane_id\":\"$TAB1_RIGHT\"}}}"
-          else
-            wait_pane_ready "$TAB1_LEFT"
-            NEW_JSON="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --pane "$TAB1_LEFT" --direction right --ratio 0.666 --cwd "$CWD" --no-focus 2>&1)" || echo "警告: 重試分割 TAB1 仍失敗: $NEW_JSON" >&2
-          fi
-        }
-        TAB1_RIGHT="$(printf '%s' "$NEW_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['pane']['pane_id'])" 2>/dev/null || true)"
-        if [[ -n "$TAB1_RIGHT" ]]; then
-          local _found
-          _found="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-pid=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['pane_id']==pid: print('1'); sys.exit(0)
-except Exception: pass
-print('0')
-" "$TAB1_RIGHT" 2>/dev/null || echo 0)"
-          if [[ "$_found" != "1" ]]; then
-            echo "警告: TAB1 右 pane $TAB1_RIGHT 未出現在 pane list" >&2
-          fi
-        fi
-        echo "  新 pane: $TAB1_RIGHT" >&2
-      fi
-    else
-      TAB1_RIGHT="$(echo "$TAB1_PANES" | sed -n '2p')"
-      echo "  TAB1 已有 2 pane: $TAB1_LEFT (左) $TAB1_RIGHT (右)" >&2
-      if ! $DRY_RUN; then
-        local _cur_ratio
-        _cur_ratio="$(herdr_json api snapshot 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  d=json.load(sys.stdin)['result']['snapshot']['layouts']
-  for l in d:
-    if l['tab_id']==tab and l['splits']:
-      print(l['splits'][0]['ratio'])
-      break
-except Exception: pass
-" "$TAB1" 2>/dev/null || echo "")"
-        if [[ -n "$_cur_ratio" ]]; then
-          if ! python3 -c "import sys; r=float(sys.argv[1]); sys.exit(0 if 0.61 <= r <= 0.71 else 1)" "$_cur_ratio" 2>/dev/null; then
-            echo "  ⚠ TAB1 比例為 $_cur_ratio (期望 0.666 2:1)，自動修正中..." >&2
-            if is_caller_in_danger "$TAB1" 1 || [[ "$CALLER_PANE" == "$TAB1_RIGHT" ]]; then
-              trigger_detached "TAB1 比例修正將關閉呼叫者 $CALLER_PANE"
-            fi
-            if is_anchor_in_danger "$TAB1_LEFT"; then
-              trigger_detached "TAB1 比例修正錨點 $TAB1_LEFT 將被覆蓋"
-            fi
-            env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane close "$TAB1_RIGHT" >/dev/null 2>&1 || echo "警告: 關閉 TAB1 右 pane 失敗" >&2
-            sleep 0.3
-            local _new_json
-            _new_json="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane split --pane "$TAB1_LEFT" --direction right --ratio 0.666 --cwd "$CWD" --no-focus 2>&1)" || echo "警告: 重建 TAB1 失敗: $_new_json" >&2
-            TAB1_RIGHT="$(printf '%s' "$_new_json" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['pane']['pane_id'])" 2>/dev/null || echo "$TAB1_RIGHT")"
-            echo "  已重建右 pane: $TAB1_RIGHT (2:1)" >&2
-            sleep 0.3
-          else
-            echo "  TAB1 比例正確 ($_cur_ratio)" >&2
-          fi
-        else
-          echo "  (api snapshot 無 ratio 欄位，跳過比例檢查，僅保證數量)" >&2
-        fi
-      fi
-    fi
-    if [[ -n "$TAB1_LEFT" && -n "$TAB1_RIGHT" ]]; then
-      start_agent "opencode-left" "opencode" "$TAB1_LEFT" --auto
-      start_agent "codex-right"  "codex"    "$TAB1_RIGHT" --dangerously-bypass-approvals-and-sandbox
-    fi
-  fi
-
-  # ---- TAB2 ----
-  rebuild_tab2 "$TAB2"
-
-  # ---- TAB3: 普通 shell ----
-  echo "== 步驟 3: TAB3 普通 shell ==" >&2
-  local TAB3_PANES TAB3_COUNT
-  TAB3_PANES="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab: print(p['pane_id'])
-except Exception: pass
-" "$TAB3" 2>/dev/null || true)"
-  TAB3_COUNT="$(echo "$TAB3_PANES" | grep -c . || true)"
-  TAB3_COUNT="${TAB3_COUNT//[^0-9]/}"
-  [[ -z "$TAB3_COUNT" ]] && TAB3_COUNT=0
-  # 修正：改為正確基於 TAB3_PANES 計算（而非 TAB2_PANES）
-  # 無條件收斂：若數量 !=1 則收斂（無論是否 --reset）
-  if [[ "$TAB3_COUNT" != "1" ]]; then
-    echo "  TAB3 目前 $TAB3_COUNT pane，收斂至 1..." >&2
-    if is_caller_in_danger "$TAB3" 1; then
-      trigger_detached "TAB3 收斂將關閉呼叫者"
-    fi
-    ensure_tab_pane_count "$TAB3" 1
-    TAB3_PANES="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab: print(p['pane_id'])
-except Exception: pass
-" "$TAB3" 2>/dev/null || true)"
-    TAB3_COUNT="$(echo "$TAB3_PANES" | grep -c . || true)"
-    TAB3_COUNT="${TAB3_COUNT//[^0-9]/}"
-    [[ -z "$TAB3_COUNT" ]] && TAB3_COUNT=0
-    if [[ "$TAB3_COUNT" == "0" ]]; then
-      echo "  TAB3 為 0 pane，嘗試新建..." >&2
-      if $DRY_RUN; then
-        printf '[dry-run] %s tab create --workspace %s --cwd %s --no-focus + pane move (修復 0 pane)\n' "$HERDR_BIN" "$WORKSPACE" "$CWD" >&2
-        TAB3_PANES="w1:pX(dry-run)"
-      else
-        local _tmp_tab_json _tmp_pane_id _tmp_tab_id
-        _tmp_tab_json="$(env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab create --workspace "$WORKSPACE" --cwd "$CWD" --no-focus 2>&1)" || echo "警告: 建立 TAB3 臨時 tab 失敗: $_tmp_tab_json" >&2
-        _tmp_pane_id="$(printf '%s' "$_tmp_tab_json" | python3 -c "import json,sys; print(json.load(sys.stdin).get('result',{}).get('root_pane',{}).get('pane_id',''))" 2>/dev/null || true)"
-        _tmp_tab_id="$(printf '%s' "$_tmp_tab_json" | python3 -c "import json,sys; print(json.load(sys.stdin).get('result',{}).get('tab',{}).get('tab_id',''))" 2>/dev/null || true)"
-        if [[ -n "$_tmp_pane_id" ]]; then
-          env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane move "$_tmp_pane_id" --tab "$TAB3" >/dev/null 2>&1 || echo "警告: 移動 pane 至 TAB3 失敗" >&2
-          # 清理臨時 tab (若已空)
-          if [[ -n "$_tmp_tab_id" ]]; then
-            env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" tab close "$_tmp_tab_id" >/dev/null 2>&1 || true
-          fi
-        else
-          echo "警告: 無法取得臨時 pane ID" >&2
-        fi
-        TAB3_PANES="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-tab=sys.argv[1]
-try:
-  for p in json.load(sys.stdin)['result']['panes']:
-    if p['tab_id']==tab: print(p['pane_id'])
-except Exception: pass
-" "$TAB3" 2>/dev/null || true)"
-      fi
-    fi
-  else
-    echo "  TAB3 已有 1 pane: $TAB3_PANES" >&2
-  fi
-  for pid in $TAB3_PANES; do
-    if $DRY_RUN; then
-      printf '[dry-run] %s pane rename %s "shell"\n' "$HERDR_BIN" "$pid" >&2
-    else
-      env -u _INIT_WORKSPACE_DETACHED "$HERDR_BIN" pane rename "$pid" "shell" >/dev/null 2>&1 || echo "警告: pane rename $pid 失敗" >&2
-    fi
-  done
-
-  echo "" >&2
-  # 檢查關鍵佈局是否完整
-  local _final_tab_count _final_t1 _final_t2 _final_t3
-  if ! $DRY_RUN; then
-    _final_tab_count="$(herdr_json tab list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "import json,sys; print(len(json.load(sys.stdin)['result']['tabs']))" 2>/dev/null || echo 0)"
-    _final_t1="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "import json,sys; tab=sys.argv[1]; print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))" "$TAB1" 2>/dev/null || echo 0)"
-    _final_t2="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "import json,sys; tab=sys.argv[1]; print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))" "$TAB2" 2>/dev/null || echo 0)"
-    _final_t3="$(herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "import json,sys; tab=sys.argv[1]; print(len([p for p in json.load(sys.stdin)['result']['panes'] if p['tab_id']==tab]))" "$TAB3" 2>/dev/null || echo 0)"
-    if [[ "$_final_tab_count" -lt 3 || "$_final_t1" != "2" || "$_final_t2" != "3" || "$_final_t3" != "1" ]]; then
-      echo "警告: 未完整復原 — tabs=$_final_tab_count T1=$_final_t1 T2=$_final_t2 T3=$_final_t3 (期望 3/2/3/1)" >&2
-      HAS_ERROR=true
-    fi
-  fi
-
-  if $HAS_ERROR; then
-    echo "⚠ 未完整復原，請檢查日誌與快照" >&2
-  else
-    echo "✅ 完成! 佈局:" >&2
-  fi
-  echo "   TAB1 ($TAB1):  [opencode --auto | codex --dangerously-bypass-approvals-and-sandbox]" >&2
-  echo "   TAB2 ($TAB2):  [tree (file-viewer) | openspec]" >&2
-  echo "                  [git-igitt (下方)]" >&2
-  echo "   TAB3 ($TAB3):  [shell]" >&2
-  if ! $DRY_RUN; then
-    echo "" >&2
-    echo "目標 workspace: $WORKSPACE (caller=$CALLER_PANE) 快照:" >&2
-    herdr_json pane list --workspace "$WORKSPACE" 2>/dev/null | python3 -c "
-import json,sys
-try:
-  data=json.load(sys.stdin)
-  for p in data['result']['panes']:
-    print(f\"  {p['pane_id']} tab={p['tab_id']} label={p.get('label','')} cwd={p.get('cwd','')} status={p.get('agent_status','')}\")
-except Exception as e: print(e)
-" 2>&1 | head -n 20 >&2 || true
-    echo "" >&2
-    herdr_json api snapshot 2>/dev/null | python3 -c "
-import json,sys
-try:
-  d=json.load(sys.stdin)['result']['snapshot']['layouts']
-  for l in d:
-    print(f\"  {l['tab_id']} splits={l.get('splits',[])}\")
-except Exception: print('  (無 snapshot)')
-" 2>&1 | head -n 20 >&2 || true
-  else
-    echo "" >&2
-    echo "[dry-run] 目標 workspace: $WORKSPACE (caller=$CALLER_PANE) 預覽完成，無實際修改" >&2
-  fi
-
-  release_lock
-  if $HAS_ERROR; then
-    return 1
-  fi
-}
-
-main "$@"
+if __name__ == "__main__":
+    sys.exit(main())
+PY

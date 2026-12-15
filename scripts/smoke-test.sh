@@ -47,7 +47,7 @@ INSTALL_CODEGRAPH="$(flag_value INSTALL_CODEGRAPH)"
 INSTALL_CODEGPT="$(flag_value INSTALL_CODEGPT)"
 INSTALL_TREESITTER_TOOLCHAIN="$(flag_value INSTALL_TREESITTER_TOOLCHAIN)"
 INSTALL_CHROMIUM="$(flag_value INSTALL_CHROMIUM)"
-INSTALL_SSHD="$(flag_value INSTALL_SSHD)"
+HERDR_CORE_VERSION="$(flag_value HERDR_CORE_VERSION)"
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "smoke-test: image not found: ${IMAGE}" >&2
@@ -70,7 +70,7 @@ docker run --rm -i \
   -e INSTALL_CODEGPT="$INSTALL_CODEGPT" \
   -e INSTALL_TREESITTER_TOOLCHAIN="$INSTALL_TREESITTER_TOOLCHAIN" \
   -e INSTALL_CHROMIUM="$INSTALL_CHROMIUM" \
-  -e INSTALL_SSHD="$INSTALL_SSHD" \
+  -e HERDR_CORE_VERSION="$HERDR_CORE_VERSION" \
   "$IMAGE" -s <<'SMOKE'
 set -euo pipefail
 
@@ -132,13 +132,52 @@ if [ "$INSTALL_CODEX" = "true" ]; then
 fi
 
 if [ "$INSTALL_HERDR" = "true" ]; then
-  require_version herdr --version
-  if ! XDG_CONFIG_HOME=/opt herdr plugin list 2>/dev/null | grep -Eq 'herdr-openspec|herdr-file-viewer|herdr-last|herdr-pane-id'; then
-    fail "herdr plugin list did not report the bundled plugins"
+  expected_hc_version="hc ${HERDR_CORE_VERSION}"
+  require_command herdr-core
+  require_command hc
+  hc_core_ver="$(herdr-core --version)"
+  hc_ver="$(hc --version)"
+  [ "$hc_core_ver" = "$expected_hc_version" ] || fail "herdr-core --version expected '${expected_hc_version}', got '${hc_core_ver}'"
+  [ "$hc_ver" = "$expected_hc_version" ] || fail "hc --version expected '${expected_hc_version}', got '${hc_ver}'"
+  [ -L /usr/local/bin/hc ] || fail "/usr/local/bin/hc is not a symlink"
+  hc_target="$(readlink /usr/local/bin/hc)"
+  [ "$hc_target" = "herdr-core" ] || fail "/usr/local/bin/hc symlink target expected 'herdr-core', got '${hc_target}'"
+  if command -v herdr >/dev/null 2>&1; then
+    fail "legacy herdr binary must not be present"
   fi
-  [ -f /usr/local/share/zsh/site-functions/_herdr ] || fail "missing herdr zsh completion: /usr/local/share/zsh/site-functions/_herdr"
-  grep -q "^#compdef herdr" /usr/local/share/zsh/site-functions/_herdr || fail "herdr zsh completion is not valid"
-  zsh -c 'fpath=(/usr/local/share/zsh/site-functions $fpath); autoload -U compinit; compinit -i -d /tmp/smoke-zcompdump; whence -w _herdr | grep -q "function"' || fail "zsh cannot autoload _herdr completion"
+  [ ! -e /opt/herdr ] && [ ! -L /opt/herdr ] || fail "legacy /opt/herdr must not be present"
+  [ -f /opt/herdr-core/config.toml ] || fail "missing herdr-core config: /opt/herdr-core/config.toml"
+  [ -f /opt/herdr-file-viewer/config.toml ] || fail "missing herdr-file-viewer config: /opt/herdr-file-viewer/config.toml"
+
+  require_command herdr-file-viewer
+  fv_default_dir="$(XDG_CONFIG_HOME=/opt herdr-file-viewer --open-direction)"
+  [ "$fv_default_dir" = "right" ] || fail "herdr-file-viewer default --open-direction expected 'right', got '${fv_default_dir}'"
+  fv_tmp_xdg="$(mktemp -d)"
+  mkdir -p "${fv_tmp_xdg}/herdr-file-viewer"
+  printf 'open_direction = "down"\n' > "${fv_tmp_xdg}/herdr-file-viewer/config.toml"
+  fv_override_dir="$(XDG_CONFIG_HOME="$fv_tmp_xdg" herdr-file-viewer --open-direction)"
+  rm -rf "$fv_tmp_xdg"
+  [ "$fv_override_dir" = "down" ] || fail "herdr-file-viewer override --open-direction expected 'down', got '${fv_override_dir}'"
+
+  require_command herdr-openspec
+  set +e
+  openspec_ui_out="$(herdr-openspec ui </dev/null 2>&1)"
+  openspec_ui_rc=$?
+  set -e
+  [ "$openspec_ui_rc" -eq 3 ] || fail "herdr-openspec ui </dev/null expected exit code 3, got ${openspec_ui_rc}: ${openspec_ui_out}"
+  printf '%s' "$openspec_ui_out" | grep -qi 'not a terminal' || fail "herdr-openspec ui </dev/null missing 'not a terminal': ${openspec_ui_out}"
+else
+  for p in \
+    /usr/local/bin/herdr-core \
+    /usr/local/bin/hc \
+    /usr/local/bin/herdr-file-viewer \
+    /usr/local/bin/herdr-openspec \
+    /opt/herdr-core \
+    /opt/herdr-file-viewer; do
+    if [ -e "$p" ] || [ -L "$p" ]; then
+      fail "herdr artifact present without INSTALL_HERDR=true: ${p}"
+    fi
+  done
 fi
 
 if [ "$INSTALL_RTK" = "true" ]; then
@@ -190,11 +229,12 @@ else
   fi
 fi
 
-if [ "$INSTALL_SSHD" = "true" ]; then
-  require_command sshd
-else
-  command -v sshd >/dev/null 2>&1 && fail "sshd is present without INSTALL_SSHD=true"
+command -v sshd >/dev/null 2>&1 && fail "sshd must not be installed"
+openssh_server_status="$(dpkg-query -W -f='${Status}\n' openssh-server 2>/dev/null || true)"
+if [ "$openssh_server_status" = "install ok installed" ]; then
+  fail "openssh-server must not be installed"
 fi
+require_command ssh
 
 for cache_dir in /root/.npm /root/.cache/pip; do
   if [ -e "$cache_dir" ] && [ -n "$(find "$cache_dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then

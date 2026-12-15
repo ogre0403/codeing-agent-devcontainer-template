@@ -1,0 +1,3 @@
+# herdr-core (hc) default configuration
+# Use zsh login shell for newly created terminals and keep recovery.
+shell = ["/bin/zsh", "-l"]

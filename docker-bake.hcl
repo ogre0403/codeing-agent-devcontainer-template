@@ -38,16 +38,16 @@ variable "LIBGIT2_SYS_VERSION" {
   default = "0.18.8+1.9.7"
 }
 
-variable "HERDR_VERSION" {
-  default = "0.9.5"
+variable "HERDR_CORE_VERSION" {
+  default = "0.1.23"
 }
 
-variable "HERDR_SHA256_LINUX_X86_64" {
-  default = "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d"
+variable "HERDR_CORE_SHA256_LINUX_X86_64" {
+  default = "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d"
 }
 
-variable "HERDR_SHA256_LINUX_AARCH64" {
-  default = "17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c"
+variable "HERDR_CORE_SHA256_LINUX_AARCH64" {
+  default = "7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d"
 }
 
 variable "HERDR_OPENSPEC_REF" {
@@ -56,14 +56,6 @@ variable "HERDR_OPENSPEC_REF" {
 
 variable "HERDR_FILE_VIEWER_REF" {
   default = "d17a068ee753daf5ba205bafd59c130b81b8c6c0"
-}
-
-variable "HERDR_LAST_REF" {
-  default = "31cafc18cf723356e1f2f7e5e38c6715feb2732d"
-}
-
-variable "HERDR_PANE_ID_REF" {
-  default = "e9c6206c60765c062e2aea8ae703ceabdfed4c23"
 }
 
 variable "GO_VERSION" {
@@ -235,10 +227,6 @@ variable "INSTALL_CHROMIUM" {
   default = "false"
 }
 
-variable "INSTALL_SSHD" {
-  default = "false"
-}
-
 # 3.0 GiB, uncompressed, amd64. scripts/check-image-size.sh reads this value.
 variable "IMAGE_SIZE_LIMIT_BYTES" {
   default = "3221225472"
@@ -264,13 +252,11 @@ target "coding-agent" {
     GIT_IGITT_VERSION                = GIT_IGITT_VERSION
     GIT_GRAPH_VERSION                = GIT_GRAPH_VERSION
     LIBGIT2_SYS_VERSION              = LIBGIT2_SYS_VERSION
-    HERDR_VERSION                    = HERDR_VERSION
-    HERDR_SHA256_LINUX_X86_64        = HERDR_SHA256_LINUX_X86_64
-    HERDR_SHA256_LINUX_AARCH64       = HERDR_SHA256_LINUX_AARCH64
+    HERDR_CORE_VERSION               = HERDR_CORE_VERSION
+    HERDR_CORE_SHA256_LINUX_X86_64   = HERDR_CORE_SHA256_LINUX_X86_64
+    HERDR_CORE_SHA256_LINUX_AARCH64  = HERDR_CORE_SHA256_LINUX_AARCH64
     HERDR_OPENSPEC_REF               = HERDR_OPENSPEC_REF
     HERDR_FILE_VIEWER_REF            = HERDR_FILE_VIEWER_REF
-    HERDR_LAST_REF                   = HERDR_LAST_REF
-    HERDR_PANE_ID_REF                = HERDR_PANE_ID_REF
     GO_VERSION                       = GO_VERSION
     LAZYGIT_VERSION                  = LAZYGIT_VERSION
     GLOW_VERSION                     = GLOW_VERSION
@@ -313,6 +299,5 @@ target "coding-agent" {
     INSTALL_CODEGPT                  = INSTALL_CODEGPT
     INSTALL_TREESITTER_TOOLCHAIN     = INSTALL_TREESITTER_TOOLCHAIN
     INSTALL_CHROMIUM                 = INSTALL_CHROMIUM
-    INSTALL_SSHD                     = INSTALL_SSHD
   }
 }

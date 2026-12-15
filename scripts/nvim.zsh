@@ -18,9 +18,9 @@ nvim() {
     docker run --rm -it \
       --entrypoint /usr/local/bin/nvim-entrypoint \
       "${opencode_volumes[@]}" \
-      -v "$real_pwd:/workspace" \
-      -w /workspace \
-      -e WORKSPACE_FOLDER=/workspace \
+      -v "$real_pwd:/workspaces" \
+      -w /workspaces \
+      -e WORKSPACE_FOLDER=/workspaces \
       -e HOST_PROJECT_PATH="$real_pwd" \
       "$image"
     return $?
@@ -50,9 +50,9 @@ nvim() {
     docker run --rm -it \
       --entrypoint /usr/local/bin/nvim-entrypoint \
       "${opencode_volumes[@]}" \
-      -v "$real_dir:/workspace" \
-      -w /workspace \
-      -e WORKSPACE_FOLDER=/workspace \
+      -v "$real_dir:/workspaces" \
+      -w /workspaces \
+      -e WORKSPACE_FOLDER=/workspaces \
       -e HOST_PROJECT_PATH="$real_dir" \
       "$image"
     return $?
@@ -70,10 +70,10 @@ nvim() {
   docker run --rm -it \
     --entrypoint /usr/local/bin/nvim-entrypoint \
     "${opencode_volumes[@]}" \
-    -v "$parent_dir:/workspace" \
-    -w /workspace \
-    -e WORKSPACE_FOLDER=/workspace \
+    -v "$parent_dir:/workspaces" \
+    -w /workspaces \
+    -e WORKSPACE_FOLDER=/workspaces \
     -e HOST_PROJECT_PATH="$parent_dir" \
     "$image" \
-    "/workspace/$file_name"
+    "/workspaces/$file_name"
 }

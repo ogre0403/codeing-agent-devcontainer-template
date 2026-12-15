@@ -1,8 +1,9 @@
--- Herdr does not currently answer OSC 52 clipboard read requests. Use OSC 52
--- for copying, but keep normal Neovim paste operations local and responsive.
--- Other environments, including the standalone tmux launcher, keep their
--- existing clipboard provider.
-if vim.env.HERDR_ENV ~= '1' then
+-- Herdr Core terminals do not currently answer OSC 52 clipboard read requests.
+-- Use OSC 52 for copying when running inside a herdr-core terminal
+-- (HC_TERMINAL_ID is set), but keep normal Neovim paste operations local and
+-- responsive. Other environments, including the standalone tmux launcher, keep
+-- their existing clipboard provider.
+if not vim.env.HC_TERMINAL_ID or vim.env.HC_TERMINAL_ID == '' then
   return
 end
 

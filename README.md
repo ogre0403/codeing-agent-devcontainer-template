@@ -123,7 +123,7 @@ Defaults preserve the previous feature set. Override them with `--var` or
 | `INSTALL_CLAUDE` | `true` | Install the pinned Claude Code npm package. |
 | `INSTALL_OPENCODE` | `true` | Install OpenCode and the pinned Copilot usage plugin. |
 | `INSTALL_CODEX` | `true` | Install the pinned Codex release. |
-| `INSTALL_HERDR` | `true` | Copy Herdr and its four bundled plugins from the builder stage. |
+| `INSTALL_HERDR` | `true` | Install pinned `herdr-core` (`hc`) plus standalone `herdr-file-viewer` and `herdr-openspec` binaries and configs from the builder stage. |
 | `INSTALL_RTK` | `true` | Install the pinned RTK release. |
 | `INSTALL_CODEGRAPH` | `true` | Install the pinned CodeGraph release. |
 | `INSTALL_CODEGPT` | `true` | Install the pinned CodeGPT release and its config at `/opt/codegpt/codegpt.yaml`. |
@@ -133,7 +133,6 @@ Defaults preserve the previous feature set. Override them with `--var` or
 | `INSTALL_CHROME_DEVTOOLS_MCP` | `true` | Install the pinned Chrome DevTools MCP npm package. |
 | `INSTALL_TREESITTER_TOOLCHAIN` | `false` | Keep `gcc`/`make` for live parser compilation. |
 | `INSTALL_CHROMIUM` | `false` | Install `chromium` and `fonts-noto-cjk`. |
-| `INSTALL_SSHD` | `false` | Install `openssh-server` for the headless Herdr machine entrypoint. |
 
 ### Build checks
 
@@ -206,76 +205,73 @@ docker run --rm -it \
   -v opencode_setting:/root/.local \
   -v claude_setting:/root/.claude_setting \
   -v codex_setting:/root/.codex \
-  -v "$PWD":/workspace \
+  -v "$PWD":/workspaces \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -w /workspace \
-  -e WORKSPACE_FOLDER=/workspace \
+  -w /workspaces \
+  -e WORKSPACE_FOLDER=/workspaces \
   codeing-agent-devcontainer:standalone
 ```
 
-## Run as a Herdr remote machine (SSH)
+## Run as a persistent herdr-core machine
 
-Herdr manages another machine by connecting over SSH and starting a headless
-server there. The image contains the Herdr server, but `sshd` is an opt-in
-feature so the default image stays small:
+The image ships with `herdr-core` (`hc`) and does not include `sshd`. External
+clients connect over a raw byte stream via `hc machine add --via`, using
+`docker exec -i` locally or `docker -H ssh://<host> exec -i` across hosts.
 
-```shell
-make build-coding-agent INSTALL_SSHD=true
-```
-
-`scripts/herdr-machine.sh` wraps the container lifecycle. It publishes the SSH
-port, mounts the current directory under `/workspaces`, authorizes your SSH
-public key, and persists Herdr state and SSH host keys in named volumes. It also
-mounts the same settings volumes as `coding-agent()` (`vscocde-golang-devcontainer`,
-`opencode_setting`, `claude_setting`, `codex_setting`, `agent_setting`, and
-`opencode_config`) so the remote machine reuses your existing agent
-configuration:
+`scripts/herdr-machine.sh` manages the persistent container lifecycle. It mounts
+the current directory under `/workspaces`, persists `herdr-core` state in a
+dedicated machine-labeled named volume (`<name>-core-state` at
+`/opt/nvim-state/herdr-core`), and shares the same agent/OpenCode/Neovim volumes
+as `coding-agent()`:
 
 ```shell
 ./scripts/herdr-machine.sh start
 ```
 
-The script uses the first existing key among `~/.ssh/id_ed25519.pub`,
-`~/.ssh/id_ecdsa.pub`, and `~/.ssh/id_rsa.pub`. Select keys explicitly when the
-client uses a different one; both options are repeatable:
+Mount multiple workspace directories or customize the `hc` machine name:
 
 ```shell
 ./scripts/herdr-machine.sh start \
-  --authorized-key ~/.ssh/work_ed25519.pub \
+  --name dev-box \
+  --machine-name dev-box \
   --workspace ~/projects/api \
   --workspace ~/projects/web
 ```
 
-On the client machine, add the server with the address printed by the script:
+Connect from the same host (local Docker daemon) using the `--via` command
+printed by `start`:
 
 ```shell
-herdr machine add ssh://root@<server-host>:2222 --label <label>
+hc machine add --name herdr-machine \
+  --via 'docker exec -i -e XDG_CONFIG_HOME=/opt -e XDG_STATE_HOME=/opt/nvim-state -e HC_SESSION=default -e HC_SOCKET= -e XDG_RUNTIME_DIR= herdr-machine sh -c'
 ```
 
-The first connection asks you to accept the container's SSH host key. To
-pre-accept it, connect once with `ssh -p 2222 root@<server-host>` or use the SSH
-config alias below.
-
-An SSH config alias works too:
-
-```text
-Host herdr-server
-  HostName <server-host>
-  Port 2222
-  User root
-  IdentityFile ~/.ssh/id_ed25519
-```
+Connect from another host over SSH Docker daemon access:
 
 ```shell
-herdr machine add herdr-server --label herdr-server
-herdr machine status
-herdr --machine herdr-server workspace list
+hc machine add --name herdr-machine \
+  --via 'docker -H ssh://<user>@<server-host> exec -i -e XDG_CONFIG_HOME=/opt -e XDG_STATE_HOME=/opt/nvim-state -e HC_SESSION=default -e HC_SOCKET= -e XDG_RUNTIME_DIR= herdr-machine sh -c'
 ```
 
-The container keeps running with `--restart unless-stopped`. The entrypoint
-starts the Herdr server detached and leaves `sshd` in the foreground, so Herdr
-setup that restarts the server does not tear down the container. Because the
-server owns its own process group, it also survives SSH disconnects.
+> **Note:** For cross-host connections (`docker -H ssh://<user>@<server-host>`),
+> the SSH account `<user>` on `<server-host>` must have permission to access the
+> target Docker daemon (for example, membership in the `docker` group or root
+> access). When the container runs with `CODING_AGENT_AS_HOST_USER=true`, use
+> the exact `--via` command printed by `herdr-machine.sh start` so `-u` and
+> `HOME` match the core server user.
+
+Verify the connection and initialize workspace terminals on the machine:
+
+```shell
+hc machine ls
+hc ls --all
+./scripts/init-workspace.sh --on herdr-machine --cwd /workspaces/<project>
+```
+
+The container runs with `--restart unless-stopped`. The entrypoint starts
+`hc server`, handles `SIGTERM`/`SIGINT` with a graceful `hc server stop`, and
+monitors `hc server status --json` in the foreground (with a 15-second grace
+window so `hc server restart` does not tear down the container).
 
 Useful lifecycle commands:
 
@@ -289,28 +285,25 @@ Useful lifecycle commands:
 Every command accepts `--name NAME` when the container was started with a
 non-default name.
 
-`--fresh` deletes the state volumes as well. Use it after rebuilding the image
-when you need the newly baked Herdr plugins instead of the copies in the old
-`/opt/herdr` volume:
+`--fresh` deletes only the machine's dedicated labeled `herdr-core` state volume
+(`<name>-core-state`); shared OpenCode, Neovim, and agent settings volumes are
+never deleted:
 
 ```shell
 ./scripts/herdr-machine.sh stop --fresh
 ./scripts/herdr-machine.sh start
 ```
 
-Other start options:
+Other `start` options:
 
-- `--bind 127.0.0.1` restricts the published SSH port to the local host.
+- `--machine-name NAME` sets the `hc` machine alias shown in the `--via` command.
 - `--hostname NAME` sets the container hostname (defaults to the host's hostname).
-- `--no-state` runs without a `/opt/herdr` volume.
+- `--network NETWORK` / `--host-network` configures container networking.
+- `--no-state` runs without creating, mounting, or deleting any state volume (cannot be combined with `--fresh`).
 - `--no-agent-volumes` skips the `coding-agent()` settings volumes.
 - `--docker-socket` mounts `/var/run/docker.sock` so agents can use Docker.
-- `--build` rebuilds the image with `INSTALL_SSHD=true` before starting.
-- `--replace` replaces an existing container with the same name.
-
-The container permits `root` login with public keys only; password and
-keyboard-interactive authentication are disabled. Publish the port only on a
-trusted network, firewall, VPN, or Tailscale interface.
+- `--build` rebuilds the image via `make build-coding-agent` before starting.
+- `--replace` gracefully stops and replaces an existing container with the same name.
 
 ## Start Neovim directly
 
@@ -319,12 +312,12 @@ Switch the container entrypoint to open a host-mounted file or directory with Ne
 ```shell
 docker run --rm -it \
   --entrypoint /usr/local/bin/nvim-entrypoint \
-  -v "$PWD":/workspace \
-  -w /workspace \
-  -e WORKSPACE_FOLDER=/workspace \
+  -v "$PWD":/workspaces \
+  -w /workspaces \
+  -e WORKSPACE_FOLDER=/workspaces \
   -e HOST_PROJECT_PATH="$PWD" \
   codeing-agent-devcontainer:standalone \
-  /workspace/README.md
+  /workspaces/README.md
 ```
 
 A relative file argument also works from the mounted working directory. Without arguments,
@@ -332,6 +325,12 @@ Neovim opens `WORKSPACE_FOLDER`.
 
 
 The `coding-agent()` implementation is maintained in `scripts/coding-agent.zsh`.
+It starts the container in background daemon mode (`--rm --init -d`, running
+`herdr-remote-entrypoint` with `hc server` and an isolated tmpfs for
+`/opt/nvim-state/herdr-core`), waits until `hc server` is ready, and prints the
+exact `hc machine add --name <alias> --via 'docker exec -i ... sh -c'` command
+for connecting from `hc`, `hc-tui`, or `herdr-app`. Stop the container with
+`docker stop <container_name>` (it is automatically removed by `--rm`).
 
 不帶 `--network` 時使用 Docker 的預設 network。可重複指定 `--network` 來連接
 多個 container network：

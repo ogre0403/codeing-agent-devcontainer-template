@@ -26,7 +26,7 @@ done
 
 # Start Neovim with no path argument for an alias with no file/directory.
 # This leaves Neovim on its welcome page instead of opening the workspace
-# directory in the file explorer. The working directory remains /workspace.
+# directory in the file explorer. The working directory remains /workspaces.
 if [ "${#args[@]}" -eq 0 ]; then
     cd "$WORKSPACE_FOLDER"
 fi

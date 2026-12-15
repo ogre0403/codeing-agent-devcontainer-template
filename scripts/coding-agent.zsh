@@ -5,11 +5,26 @@ coding-agent() {
     container_name="coding-agent-$container_name"
   fi
   container_name="${container_name}-$(date '+%Y-%m%d-%H%M%S')"
+
+  # 推導合法的 hc machine name（符合 ^[a-z0-9][a-z0-9_-]{0,31}$ 且非 ^t[0-9]+$）
+  local machine_name="${dir_name:l}"
+  machine_name="${machine_name//[^a-z0-9_-]/-}"
+  while [[ -n "$machine_name" && "$machine_name" != [a-z0-9]* ]]; do
+    machine_name="${machine_name#?}"
+  done
+  machine_name="${machine_name[1,32]}"
+  if [[ -z "$machine_name" ]] || [[ "$machine_name" =~ '^t[0-9]+$' ]]; then
+    machine_name="dev-${machine_name:-box}"
+    machine_name="${machine_name[1,32]}"
+  fi
+
   local networks=()
   local readwrite_volumes=()
   local readonly_volumes=()
-  # 使用 --init 注入 tini 作為 PID 1，負責回收 entrypoint 背景任務（如 initialize_rtk）產生的孤兒，避免 zombie
-  local docker_run_args=(docker run --rm --init -dit)
+  # 使用 --init 注入 tini 作為 PID 1，負責回收 entrypoint 背景任務（如 initialize_rtk）產生的孤兒，避免 zombie；
+  # 採背景 daemon 模式（-d）搭配 herdr-remote-entrypoint 常駐 herdr-core (hc server)，
+  # 供 hc-tui / herdr-app 透過 `hc machine add --via` 接入管理。
+  local docker_run_args=(docker run --rm --init -d)
   local host_network=false
   local no_default_workspace=false
 
@@ -117,6 +132,10 @@ coding-agent() {
   if [[ "$use_host_user" == true ]]; then
     host_uid=$(id -u)
     host_gid=$(id -g)
+    if [[ "$host_uid" == "0" || "$host_gid" == "0" ]]; then
+      print -u2 "coding-agent: CODING_AGENT_AS_HOST_USER=true cannot be used as root (uid=$host_uid, gid=$host_gid)"
+      return 1
+    fi
     # docker.sock 的 GID，用於讓容器內使用者有權限存取 /var/run/docker.sock
     if [[ -S /var/run/docker.sock ]]; then
       host_docker_gid=$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -f %g /var/run/docker.sock 2>/dev/null || echo "")
@@ -169,13 +188,15 @@ coding-agent() {
     -v "${CODING_AGENT_NVIM_CACHE_VOLUME:-opencode_nvim_cache}:/opt/nvim-cache"
   )
 
-  # 共用 container 參數（attached / detached 皆適用）
+  # 共用 container 參數（背景常駐 herdr-core daemon 模式）
   local common_run_args=(
     --security-opt=seccomp=unconfined
     --name="$container_name"
+    --entrypoint /usr/local/bin/herdr-remote-entrypoint
     "${agent_home_volumes[@]}"
     "${host_env_args[@]}"
     "${opencode_volumes[@]}"
+    --mount "type=tmpfs,destination=/opt/nvim-state/herdr-core"
     "${workspace_mounts[@]}"
     -v /var/run/docker.sock:/var/run/docker.sock
     -e AWS_BEARER_TOKEN_BEDROCK
@@ -188,83 +209,121 @@ coding-agent() {
     -e GIT_USER_EMAIL
     -e GIT_ACCOUNT
     -e GIT_TOKEN
+    -e XDG_CONFIG_HOME=/opt
+    -e XDG_STATE_HOME=/opt/nvim-state
+    -e HC_SESSION=default
+    -e HC_SOCKET=
+    -e XDG_RUNTIME_DIR=
     -e CODING_AGENT_ZOMBIE_FIX=1
   )
 
+  local target_workspace=""
   if [[ "$no_default_workspace" == true ]]; then
     if (( ${#readwrite_volumes} > 0 )); then
       local first_workspace_name="${readwrite_volumes[1]##*|}"
-      common_run_args+=(
-        -w /workspaces/"$first_workspace_name"
-        -e WORKSPACE_FOLDER=/workspaces/"$first_workspace_name"
-      )
+      target_workspace="/workspaces/$first_workspace_name"
     elif (( ${#readonly_volumes} > 0 )); then
       local first_workspace_name="${readonly_volumes[1]##*|}"
-      common_run_args+=(
-        -w /workspaces/"$first_workspace_name"
-        -e WORKSPACE_FOLDER=/workspaces/"$first_workspace_name"
-      )
+      target_workspace="/workspaces/$first_workspace_name"
     else
       # 純遠端模式：沒有任何本地掛載，fallback 到 HOME
-      local fallback_home
       if [[ "$use_host_user" == true ]]; then
-        fallback_home="$host_home"
+        target_workspace="$host_home"
       else
-        fallback_home="/root"
+        target_workspace="/root"
       fi
-      common_run_args+=(
-        -w "$fallback_home"
-        -e WORKSPACE_FOLDER="$fallback_home"
-      )
     fi
+    common_run_args+=(
+      -w "$target_workspace"
+      -e WORKSPACE_FOLDER="$target_workspace"
+    )
   else
+    target_workspace="/workspaces/$dir_name"
     common_run_args+=(
       -v "$PWD":/workspaces/"$dir_name"
-      -w /workspaces/"$dir_name"
-      -e WORKSPACE_FOLDER=/workspaces/"$dir_name"
+      -w "$target_workspace"
+      -e WORKSPACE_FOLDER="$target_workspace"
     )
   fi
 
-  # 多網路情境：需先 detached 啟動，才能用 docker network connect 掛額外網路，
-  # 再 attach。entrypoint 已加入 TTY 等待邏輯，避免 herdr 因 0x0 而直接退出。
-  # --init 確保 entrypoint 背景化的 rtk 初始化任務（CODING_AGENT_ZOMBIE_FIX=1 時 daemon 化至 tini）能被正確回收，不殘留 zombie
-  if (( ${#networks} > 1 )); then
-    "${docker_run_args[@]}" \
-      "${common_run_args[@]}" \
-      codeing-agent-devcontainer:standalone || return
+  # 啟動背景 daemon 容器
+  "${docker_run_args[@]}" \
+    "${common_run_args[@]}" \
+    codeing-agent-devcontainer:standalone >/dev/null || return
 
+  # 若指定多個網路，於背景啟動後依序掛接額外網路
+  if (( ${#networks} > 1 )); then
     local network
     for network in ${networks[2,-1]}; do
       docker network connect "$network" "$container_name" || {
-        docker rm -f "$container_name" >/dev/null
+        docker rm -f "$container_name" >/dev/null 2>&1 || true
         return 1
       }
     done
-
-    # 若容器已因 herdr 啟動失敗而退出（--rm 會自動刪除），給予可讀的錯誤訊息
-    if ! docker ps --format '{{.Names}}' | grep -qx "$container_name"; then
-      # 容器可能已被 --rm 刪除，嘗試抓 logs 供除錯（若仍存在）
-      print -u2 "coding-agent: container $container_name exited unexpectedly (herdr may have failed to start)"
-      docker logs "$container_name" 2>&1 | head -n 50 >&2 || true
-      docker inspect "$container_name" --format 'Status: {{.State.Status}} ExitCode: {{.State.ExitCode}}' 2>&1 >&2 || true
-      return 1
-    fi
-
-    docker attach "$container_name"
-  else
-    # 單一網路 / 無網路 / host-network：直接以 attached 模式啟動，避免
-    # `docker run -dit` + `docker attach` 的 TTY size race（0x0 導致 herdr 退出）。
-    # 當 CODING_AGENT_AS_HOST_USER=false 時，entrypoint 會立即啟動 herdr，
-    # 此時尚未 attach，TTY 為 0x0；改用 -it 可在啟動當下就拿到正確尺寸。
-    # --init 同上用於 zombie 回收
-    local attached_run_args=(docker run --rm --init -it)
-    if [[ "$host_network" == true ]]; then
-      attached_run_args+=(--network host)
-    elif (( ${#networks} > 0 )); then
-      attached_run_args+=(--network "${networks[1]}")
-    fi
-    "${attached_run_args[@]}" \
-      "${common_run_args[@]}" \
-      codeing-agent-devcontainer:standalone
   fi
+
+  # 統一 docker exec 參數（用於就緒探測與 --via 連線範例）
+  local exec_args=()
+  if [[ "$use_host_user" == true ]]; then
+    exec_args+=(-u "$host_user" -e "HOME=$host_home")
+  fi
+  exec_args+=(
+    -e XDG_CONFIG_HOME=/opt
+    -e XDG_STATE_HOME=/opt/nvim-state
+    -e HC_SESSION=default
+    -e HC_SOCKET=
+    -e XDG_RUNTIME_DIR=
+  )
+
+  # 等待容器內 herdr-core (hc server) 就緒（最多 20 秒）
+  local ready=false
+  local attempt probe_out
+  for (( attempt = 1; attempt <= 80; attempt++ )); do
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$container_name" 2>/dev/null || true)" != "true" ]]; then
+      break
+    fi
+    probe_out="$(docker exec "${exec_args[@]}" "$container_name" /usr/local/bin/hc server status --json 2>/dev/null || true)"
+    if [[ -n "$probe_out" ]] && [[ "$probe_out" == *'"pid":'* ]] && [[ "$probe_out" == *'"version":'* ]] && [[ "$probe_out" != *'"error":'* ]]; then
+      ready=true
+      break
+    fi
+    sleep 0.25
+  done
+
+  if [[ "$ready" != true ]]; then
+    print -u2 "coding-agent: container $container_name failed to become ready (herdr-core did not start)"
+    docker logs --tail 50 "$container_name" >&2 2>&1 || true
+    docker rm -f "$container_name" >/dev/null 2>&1 || true
+    return 1
+  fi
+
+  # 組合 --via 連線指令（嚴格 -i 無 TTY）
+  local via_tokens=(docker exec -i "${exec_args[@]}" "$container_name" sh -c)
+  local via_cmd=""
+  local tok
+  for tok in "${via_tokens[@]}"; do
+    if [[ -n "$via_cmd" ]]; then
+      via_cmd+=" "
+    fi
+    via_cmd+="${(q)tok}"
+  done
+
+  cat <<EOF
+Started coding-agent daemon container: ${container_name}
+Workspace:                             ${target_workspace}
+User mapping:                          $(if [[ "$use_host_user" == true ]]; then print -r -- "host user ${host_user} (${host_uid}:${host_gid})"; else print -r -- "root"; fi)
+
+Add to local hc / hc-tui / herdr-app via:
+  hc machine add --name ${machine_name} --via ${(qq)via_cmd}
+
+Then verify / manage:
+  hc machine ls
+  hc-tui
+  # or initialize 6 workspace terminals:
+  ./scripts/init-workspace.sh --on ${machine_name} --cwd ${target_workspace}
+
+Stop & remove container (auto-removed by --rm):
+  docker stop ${container_name}
+  hc machine rm ${machine_name}
+EOF
 }

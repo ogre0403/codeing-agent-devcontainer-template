@@ -2,50 +2,66 @@
 
 set -eu
 
-# shellcheck source=lib/common.sh
-. /usr/local/lib/coding-agent/common.sh
-common_init "$@"
-
+# Fix XDG environment and core-state flags BEFORE common_init so prepare_host_user
+# prepares ${XDG_STATE_HOME}/herdr-core with the exact target paths and policy.
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/opt/nvim-cache}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/opt}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-/opt/nvim-data}"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-/opt/nvim-state}"
-export HERDR_CONFIG_PATH="${HERDR_CONFIG_PATH:-/opt/herdr/config.toml}"
+unset XDG_RUNTIME_DIR
+
+if [ "$#" -eq 0 ] && command -v hc >/dev/null 2>&1; then
+    export CODING_AGENT_PREPARE_HC_STATE=true
+else
+    export CODING_AGENT_PREPARE_HC_STATE=false
+fi
+export CODING_AGENT_HC_STATE_STRICT=false
+
+# shellcheck source=lib/common.sh
+. /usr/local/lib/coding-agent/common.sh
+common_init "$@"
+
+# Custom command passthrough: preserve caller cwd, skip core state/startup, and
+# return the command's exact exit code.
+if [ "$#" -gt 0 ]; then
+    exec "$@"
+fi
+
 mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
 chmod 0777 "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
 
-if [ "$#" -eq 0 ]; then
+if [ -n "${WORKSPACE_FOLDER:-}" ] && [ -d "$WORKSPACE_FOLDER" ]; then
     cd "$WORKSPACE_FOLDER"
-    set -- herdr
 fi
 
-# herdr needs a valid TTY size. With `docker run --rm -dit` + `docker attach`,
-# the container may start before attach resizes the TTY (stty size = 0 0),
-# causing herdr to exit with "terminal reported a zero-sized grid".
-# When CODING_AGENT_AS_HOST_USER=true, setup_host_user() takes 1-2s (chown),
-# giving attach time to resize before herdr starts. When false, herdr starts
-# instantly and fails. Wait briefly for a valid size.
-case "${1:-}" in
-    herdr)
-        if [ -t 0 ] || [ -t 1 ]; then
-            for _wait in 1 2 3 4 5 6 7 8 9 10; do
-                _size=$(stty size 2>/dev/null || echo "0 0")
-                _rows=$(printf '%s' "$_size" | cut -d' ' -f1)
-                _cols=$(printf '%s' "$_size" | cut -d' ' -f2)
-                if [ "${_rows:-0}" -gt 0 ] 2>/dev/null && [ "${_cols:-0}" -gt 0 ] 2>/dev/null; then
-                    break
-                fi
-                sleep 0.2
-            done
-            _size=$(stty size 2>/dev/null || echo "0 0")
-            _rows=$(printf '%s' "$_size" | cut -d' ' -f1)
-            _cols=$(printf '%s' "$_size" | cut -d' ' -f2)
-            if [ "${_rows:-0}" -eq 0 ] || [ "${_cols:-0}" -eq 0 ]; then
-                stty rows 24 cols 80 2>/dev/null || true
-            fi
-            unset _size _rows _cols _wait
-        fi
-        ;;
-esac
+if command -v hc >/dev/null 2>&1; then
+    _hc_rc=0
+    if command -v timeout >/dev/null 2>&1; then
+        timeout -k 2 5 hc server start >/dev/null 2>&1 || _hc_rc=$?
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import os, signal, subprocess, sys
+p = subprocess.Popen(["hc", "server", "start"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=5))
+except subprocess.TimeoutExpired:
+    try: os.killpg(p.pid, signal.SIGTERM)
+    except ProcessLookupError: pass
+    try: p.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        p.wait()
+    sys.exit(124)
+' || _hc_rc=$?
+    else
+        echo "herdr-entrypoint: warning: neither timeout nor python3 available; skipping hc server start to avoid blocking shell" >&2
+        _hc_rc=127
+    fi
+    if [ "$_hc_rc" -ne 0 ]; then
+        echo "herdr-entrypoint: warning: hc server start failed or timed out (rc=${_hc_rc}); continuing into zsh in degraded mode" >&2
+    fi
+    unset _hc_rc
+fi
 
-exec "$@"
+exec zsh -l
