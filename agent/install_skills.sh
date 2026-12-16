@@ -33,11 +33,29 @@ if command -v hc >/dev/null 2>&1; then
     hc_skill_dir="${HOME}/.agents/skills/herdr-core"
     mkdir -p "$hc_skill_dir"
     tmp_hc_skill="$(mktemp "${hc_skill_dir}/.SKILL.md.XXXXXX")"
-    if hc --skill > "$tmp_hc_skill" && [ -s "$tmp_hc_skill" ]; then
+    tmp_hc_raw="$(mktemp "${hc_skill_dir}/.SKILL.md.raw.XXXXXX")"
+    if hc --skill > "$tmp_hc_raw" && [ -s "$tmp_hc_raw" ]; then
+        # hc --skill historically emits raw markdown without YAML frontmatter,
+        # which is not a valid SKILL.md. Inject a compliant frontmatter block
+        # when missing so the result is always a valid skill file. If a future
+        # hc version already emits frontmatter, keep its output verbatim.
+        if head -n 1 "$tmp_hc_raw" | grep -q "^---"; then
+            mv -f "$tmp_hc_raw" "$tmp_hc_skill"
+        else
+            {
+                printf '%s\n' '---'
+                printf '%s\n' 'name: herdr-core'
+                printf '%s\n' 'description: Manage persistent terminals and delegate work with hc (herdr-core) - run programs in terminals that stay alive, delegate tasks to sub-agents, and manage remote machines. Use when you need to create terminals, delegate work via hc run/send/wait/read, or handle long-running processes.'
+                printf '%s\n' '---'
+                printf '\n'
+                cat "$tmp_hc_raw"
+            } > "$tmp_hc_skill"
+            rm -f "$tmp_hc_raw"
+        fi
         mv -f "$tmp_hc_skill" "${hc_skill_dir}/SKILL.md"
         rm -rf "${HOME}/.agents/skills/herdr"
     else
-        rm -f "$tmp_hc_skill"
+        rm -f "$tmp_hc_skill" "$tmp_hc_raw"
         echo "install_skills: warning: hc --skill failed or returned empty output; skipping herdr-core skill" >&2
     fi
 else
