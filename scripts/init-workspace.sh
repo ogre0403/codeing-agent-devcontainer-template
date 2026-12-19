@@ -1701,13 +1701,20 @@ def validate_herdr_app_document(value) -> str | None:
 def build_expected_tabs(live_by_role: dict[str, str]) -> list[dict]:
     """Single deterministic pure layout builder shared by initial creation,
     degraded layouts, strict idempotent matching, drift repair and --reset.
-    `live_by_role` maps role -> local terminal address (without machine/ prefix)."""
+    `live_by_role` maps role -> local terminal address (without machine/ prefix).
+    For Tab 1 (opencode/codex) the pane title is set to the pane's HC_TERMINAL_ID
+    (i.e. its local terminal address) so the title directly shows the terminal ID."""
 
     def _blk(role: str, weight: float | None = None) -> dict:
+        # Tab 1 的 opencode / codex pane 以 HC_TERMINAL_ID (local address) 作為 pane title
+        if role in ("opencode", "codex"):
+            title = live_by_role[role]
+        else:
+            title = ROLE_TITLES[role]
         node = {
             "type": "block",
             "content": {"terminal": live_by_role[role]},
-            "title": ROLE_TITLES[role],
+            "title": title,
         }
         if weight is not None:
             node["size"] = {"weight": weight}
@@ -3694,6 +3701,12 @@ def sync_herdr_app_layout(
     live_by_role_local = {role: local_terminal_id(addr) for role, addr in expected_live_addrs_by_role.items()}
     live_managed_local_ids = set(live_by_role_local.values())
 
+    def _expected_title(role: str) -> str:
+        # Tab 1 opencode / codex 以 HC_TERMINAL_ID (local address) 作為 pane title 與 herdr.title
+        if role in ("opencode", "codex"):
+            return live_by_role_local.get(role, ROLE_TITLES[role])
+        return ROLE_TITLES[role]
+
     rpc: HcRpcClient | None = None
 
     def _close_rpc() -> None:
@@ -3992,7 +4005,7 @@ def sync_herdr_app_layout(
                 cur_labels = term.get("labels") or {}
                 exp_space = confirmed_space_id
                 exp_tab = confirmed_tab_ids_by_role.get(role, "")
-                exp_title = ROLE_TITLES[role]
+                exp_title = _expected_title(role)
 
                 to_set = []
                 if cur_labels.get("herdr.space") != exp_space:
@@ -4105,7 +4118,7 @@ def sync_herdr_app_layout(
                     if (
                         lbls.get("herdr.space") != obs_sp_id
                         or lbls.get("herdr.tab") != obs_tab_map.get(role)
-                        or lbls.get("herdr.title") != ROLE_TITLES[role]
+                        or lbls.get("herdr.title") != _expected_title(role)
                         or not is_valid_herdr_seen(lbls.get("herdr.seen"))
                     ):
                         label_drift = True
