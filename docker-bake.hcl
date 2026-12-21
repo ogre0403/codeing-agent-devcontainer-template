@@ -158,6 +158,14 @@ variable "JQ_VERSION" {
   default = "1.8.1"
 }
 
+variable "GH_VERSION" {
+  default = "2.108.0"
+}
+
+variable "GLAB_VERSION" {
+  default = "1.140.0"
+}
+
 # Optional feature switches. Defaults preserve the current feature set.
 variable "INSTALL_GO" {
   default = "true"
@@ -219,6 +227,14 @@ variable "INSTALL_CODEGPT" {
   default = "true"
 }
 
+variable "INSTALL_GH" {
+  default = "true"
+}
+
+variable "INSTALL_GLAB" {
+  default = "true"
+}
+
 variable "INSTALL_TREESITTER_TOOLCHAIN" {
   default = "false"
 }
@@ -227,9 +243,9 @@ variable "INSTALL_CHROMIUM" {
   default = "false"
 }
 
-# 3.0 GiB, uncompressed, amd64. scripts/check-image-size.sh reads this value.
+# 3.6 GiB, uncompressed, amd64. scripts/check-image-size.sh reads this value.
 variable "IMAGE_SIZE_LIMIT_BYTES" {
-  default = "3221225472"
+  default = "3865470566"
 }
 
 variable "CODING_AGENT_IMAGE" {
@@ -282,6 +298,8 @@ target "coding-agent" {
     OPENSTACKCLIENT_REF              = OPENSTACKCLIENT_REF
     YQ_VERSION                       = YQ_VERSION
     JQ_VERSION                       = JQ_VERSION
+    GH_VERSION                       = GH_VERSION
+    GLAB_VERSION                     = GLAB_VERSION
     INSTALL_GO                       = INSTALL_GO
     INSTALL_PYTHON                   = INSTALL_PYTHON
     INSTALL_DOCKER_DAEMON            = INSTALL_DOCKER_DAEMON
@@ -297,6 +315,8 @@ target "coding-agent" {
     INSTALL_RTK                      = INSTALL_RTK
     INSTALL_CODEGRAPH                = INSTALL_CODEGRAPH
     INSTALL_CODEGPT                  = INSTALL_CODEGPT
+    INSTALL_GH                       = INSTALL_GH
+    INSTALL_GLAB                     = INSTALL_GLAB
     INSTALL_TREESITTER_TOOLCHAIN     = INSTALL_TREESITTER_TOOLCHAIN
     INSTALL_CHROMIUM                 = INSTALL_CHROMIUM
   }

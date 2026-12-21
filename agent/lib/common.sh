@@ -416,8 +416,8 @@ prepare_host_user() {
     mkdir -p /opt/nvim-cache 2>/dev/null || true
     chmod 0777 /opt/nvim-cache 2>/dev/null || true
     # Ensure XDG dirs for nvim/opencode are writable
-    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/git-graph /opt/venv 2>/dev/null || true
-    chmod 0777 /opt/nvim-data /opt/nvim-state /opt/nvim-cache /opt/git-graph 2>/dev/null || true
+    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/git-graph /opt/gh /opt/glab /opt/glab-cli /opt/venv 2>/dev/null || true
+    chmod 0777 /opt/nvim-data /opt/nvim-state /opt/nvim-cache /opt/git-graph /opt/gh /opt/glab-cli 2>/dev/null || true
     # /opt/venv 為共用 venv，需確保一般 user 可讀寫（pip install），避免重蹈 nvim-data 權限問題
     if [ -d /opt/venv ]; then chmod 0777 /opt/venv 2>/dev/null || true; fi
     # /opt 本身需 0777，否則 host-user 無法在 XDG_CONFIG_HOME=/opt 下新建 git-graph 等子目錄（git-igitt 會 Permission denied）
@@ -469,7 +469,7 @@ prepare_host_user() {
         chmod 0644 /opt/nvim-state/nvim/shada/main.shada 2>/dev/null || chmod 0666 /opt/nvim-state/nvim/shada/main.shada 2>/dev/null || true
     fi
     # opencode 會在 /opt/nvim-data/opencode/log 寫檔，需一併盤點，否則切到一般 user 後會 EACCES
-    for opt_path in /opt/nvim-state /opt/codex /opt/nvim /opt/nvim-data /opt/nvim-data/nvim /opt/nvim-data/opencode /opt/nvim-data/opencode/log /opt/nvim-cache /opt/opencode /opt/nvim-data/rtk /opt/venv; do
+    for opt_path in /opt/nvim-state /opt/codex /opt/nvim /opt/nvim-data /opt/nvim-data/nvim /opt/nvim-data/opencode /opt/nvim-data/opencode/log /opt/nvim-cache /opt/opencode /opt/nvim-data/rtk /opt/gh /opt/glab /opt/glab-cli /opt/venv; do
         if [ -d "$opt_path" ] && ! _has_other_w "$opt_path" 2>/dev/null; then
             chmod 0777 "$opt_path" 2>/dev/null || true
             # Only recurse for small dirs; never recurse /opt/nvim-state to protect /opt/nvim-state/herdr-core
@@ -491,6 +491,9 @@ prepare_host_user() {
                 /opt/nvim) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/codex) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
                 /opt/opencode) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
+                /opt/gh) chmod 0777 "$opt_path" 2>/dev/null || true; chmod 0755 "$opt_path/bin" 2>/dev/null || true; chmod 0755 "$opt_path/bin/gh" 2>/dev/null || true; find "$opt_path" -maxdepth 1 -type f -exec chmod 0666 {} + 2>/dev/null || true ;;
+                /opt/glab) chmod -R a+rX "$opt_path" 2>/dev/null || true ;;
+                /opt/glab-cli) chmod 0777 "$opt_path" 2>/dev/null || true; find "$opt_path" -type f -exec chmod 0666 {} + 2>/dev/null || true; find "$opt_path" -type d -exec chmod 0777 {} + 2>/dev/null || true ;;
                 /opt/venv) chmod -R 0777 "$opt_path" 2>/dev/null || true ;;
             esac
         fi
@@ -512,7 +515,7 @@ prepare_host_user() {
     if [ -d /opt/git-graph ] || mkdir -p /opt/git-graph 2>/dev/null; then
         if [ -d /opt/git-graph ] && ! _has_other_w /opt/git-graph 2>/dev/null; then chmod 0777 /opt/git-graph 2>/dev/null || true; fi
     fi
-    for opt_path in /opt/codegpt /opt/herdr-core /opt/herdr-file-viewer; do
+    for opt_path in /opt/codegpt /opt/herdr-core /opt/herdr-file-viewer /opt/gh /opt/glab; do
         if [ -d "$opt_path" ]; then
             if ! _has_other_rx "$opt_path" 2>/dev/null; then
                 chmod 0755 "$opt_path" 2>/dev/null || true
@@ -521,6 +524,12 @@ prepare_host_user() {
             case "$opt_path" in
                 /opt/codegpt) chmod 0644 "$opt_path/codegpt.yaml" 2>/dev/null || true ;;
             esac
+        fi
+    done
+    # gh/glab-cli config dirs need writable for host-user
+    for opt_path in /opt/gh /opt/glab-cli; do
+        if [ -d "$opt_path" ] && ! _has_other_w "$opt_path" 2>/dev/null; then
+            chmod 0777 "$opt_path" 2>/dev/null || true
         fi
     done
     unset -f _has_other_w _has_other_rx
@@ -534,6 +543,7 @@ prepare_host_user() {
     export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/opt}"
     export XDG_DATA_HOME="${XDG_DATA_HOME:-/opt/nvim-data}"
     export XDG_STATE_HOME="${XDG_STATE_HOME:-/opt/nvim-state}"
+    export GH_CONFIG_DIR="${GH_CONFIG_DIR:-/opt/gh}"
     # 確保 XDG_CACHE_HOME 存在且可寫（nvim loader 會在此建 nvim/ 子目錄）
     mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
     chown "$HOST_UID:$HOST_GID" "$XDG_CACHE_HOME" 2>/dev/null || true
@@ -649,7 +659,7 @@ configure_git_identity() {
 configure_git_credentials() {
     # Only take over credential prompting when a token is actually provided;
     # otherwise leave the user's existing Git configuration untouched.
-    if [ -n "${GIT_TOKEN:-}" ]; then
+    if [ -n "${GIT_TOKEN:-}" ] || [ -n "${GH_TOKEN:-}" ] || [ -n "${GITLAB_TOKEN:-}" ] || [ -n "${GLAB_TOKEN:-}" ]; then
         export GIT_ASKPASS=/usr/local/bin/git-askpass
         export GIT_TERMINAL_PROMPT=0
     fi

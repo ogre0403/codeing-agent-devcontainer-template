@@ -45,6 +45,8 @@ ARG KICKSTART_NVIM_REF
 ARG OPENSTACKCLIENT_REF
 ARG YQ_VERSION
 ARG JQ_VERSION
+ARG GH_VERSION
+ARG GLAB_VERSION
 ARG INSTALL_GO
 ARG INSTALL_PYTHON
 ARG INSTALL_DOCKER_DAEMON
@@ -60,6 +62,8 @@ ARG INSTALL_HERDR
 ARG INSTALL_RTK
 ARG INSTALL_CODEGRAPH
 ARG INSTALL_CODEGPT
+ARG INSTALL_GH
+ARG INSTALL_GLAB
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
 
@@ -410,6 +414,8 @@ ARG KICKSTART_NVIM_REF
 ARG OPENSTACKCLIENT_REF
 ARG YQ_VERSION
 ARG JQ_VERSION
+ARG GH_VERSION
+ARG GLAB_VERSION
 ARG INSTALL_GO
 ARG INSTALL_PYTHON
 ARG INSTALL_DOCKER_DAEMON
@@ -420,6 +426,8 @@ ARG INSTALL_HERDR
 ARG INSTALL_RTK
 ARG INSTALL_CODEGRAPH
 ARG INSTALL_CODEGPT
+ARG INSTALL_GH
+ARG INSTALL_GLAB
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
 
@@ -444,6 +452,8 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${OPENSTACKCLIENT_REF:?OPENSTACKCLIENT_REF is required}" \
     "${YQ_VERSION:?YQ_VERSION is required}" \
     "${JQ_VERSION:?JQ_VERSION is required}" \
+    "${GH_VERSION:?GH_VERSION is required}" \
+    "${GLAB_VERSION:?GLAB_VERSION is required}" \
     "${INSTALL_GO:?INSTALL_GO is required}" \
     "${INSTALL_PYTHON:?INSTALL_PYTHON is required}" \
     "${INSTALL_DOCKER_DAEMON:?INSTALL_DOCKER_DAEMON is required}" \
@@ -454,6 +464,8 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${INSTALL_RTK:?INSTALL_RTK is required}" \
     "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
     "${INSTALL_CODEGPT:?INSTALL_CODEGPT is required}" \
+    "${INSTALL_GH:?INSTALL_GH is required}" \
+    "${INSTALL_GLAB:?INSTALL_GLAB is required}" \
     "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}" \
     "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}"
 
@@ -550,6 +562,39 @@ RUN case "${TARGETARCH}" in \
     curl -fsSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${yq_arch}" -o /usr/local/bin/yq && \
     chmod 0755 /usr/local/bin/yq && \
     jq --version && yq --version
+
+# GitHub CLI (gh) and GitLab CLI (glab) — binaries in /opt, configs in /opt
+RUN if [ "${INSTALL_GH}" = "true" ]; then \
+        case "${TARGETARCH}" in \
+            amd64) gh_arch=amd64 ;; \
+            arm64) gh_arch=arm64 ;; \
+            *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+        esac && \
+        mkdir -p /opt/gh/bin && \
+        curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${gh_arch}.tar.gz" -o /tmp/gh.tar.gz && \
+        tar -C /tmp -xzf /tmp/gh.tar.gz && \
+        install -Dm755 "/tmp/gh_${GH_VERSION}_linux_${gh_arch}/bin/gh" /opt/gh/bin/gh && \
+        ln -sfn /opt/gh/bin/gh /usr/local/bin/gh && \
+        rm -rf "/tmp/gh_${GH_VERSION}_linux_${gh_arch}" /tmp/gh.tar.gz && \
+        gh --version; \
+    fi && \
+    if [ "${INSTALL_GLAB}" = "true" ]; then \
+        case "${TARGETARCH}" in \
+            amd64) glab_arch=amd64 ;; \
+            arm64) glab_arch=arm64 ;; \
+            *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+        esac && \
+        mkdir -p /opt/glab/bin && \
+        curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${glab_arch}.tar.gz" -o /tmp/glab.tar.gz && \
+        tar -C /tmp -xzf /tmp/glab.tar.gz && \
+        install -Dm755 /tmp/bin/glab /opt/glab/bin/glab && \
+        ln -sfn /opt/glab/bin/glab /usr/local/bin/glab && \
+        rm -rf /tmp/bin /tmp/CHANGELOG.md /tmp/LICENSE /tmp/README.md /tmp/glab.tar.gz && \
+        glab --version; \
+    fi && \
+    mkdir -p /opt/gh /opt/glab-cli && \
+    chmod 0777 /opt/gh /opt/glab-cli 2>/dev/null || true && \
+    chmod -R a+rX /opt/gh /opt/glab 2>/dev/null || true
 
 # Neovim and its config. Keep the toolchain out of the final runtime image.
 RUN if [ "${INSTALL_NEOVIM}" = "true" ]; then \
@@ -759,9 +804,9 @@ COPY config/git-graph/config.toml /opt/git-graph/config.toml
 # 注意：重型目錄（/opt/nvim-data, /opt/nvim-state, /opt/nvim-cache, /opt/codex, /opt/codegraph）
 # 已在各自創建層處理權限或由 common.sh 依需求逐一修復（避免 640M copy-up 膨脹 + 啟動 255s 延遲），此處僅保留輕量目錄創建。
 # /opt 本身需 0777，否則 host-user 無法在 /opt 下新建 git-graph 等 XDG 子目錄（git-igitt 需要 /opt/git-graph）。
-RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache /opt/git-graph /workspaces && \
+RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache /opt/git-graph /opt/gh /opt/glab /opt/glab-cli /workspaces && \
     chmod 0777 /opt /workspaces 2>/dev/null || true && \
-    chmod 0777 /opt/git-graph 2>/dev/null || true && \
+    chmod 0777 /opt/git-graph /opt/gh /opt/glab-cli 2>/dev/null || true && \
     chmod 0755 /usr/local/lib/coding-agent 2>/dev/null || true && \
     chmod 0755 /usr/local/bin/opencode /usr/local/bin/openstack 2>/dev/null || true
 
@@ -784,11 +829,16 @@ RUN if [ "${INSTALL_CODEGPT}" != "true" ]; then \
         rm -rf /opt/codegpt; \
     fi
 
+# gh/glab configs are already under /opt via XDG_CONFIG_HOME/GH_CONFIG_DIR; clean up when disabled.
+RUN if [ "${INSTALL_GH}" != "true" ]; then rm -rf /opt/gh; fi && \
+    if [ "${INSTALL_GLAB}" != "true" ]; then rm -rf /opt/glab /opt/glab-cli; fi
+
 ENV PATH="/root/.local/bin:${PATH}" \
     XDG_CONFIG_HOME="/opt" \
     XDG_CACHE_HOME="/opt/nvim-cache" \
     XDG_DATA_HOME="/opt/nvim-data" \
     XDG_STATE_HOME="/opt/nvim-state" \
+    GH_CONFIG_DIR="/opt/gh" \
     LANG="C.UTF-8" \
     LANGUAGE="C.UTF-8" \
     LC_CTYPE="C.UTF-8" \

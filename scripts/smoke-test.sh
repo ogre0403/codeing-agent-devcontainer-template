@@ -45,6 +45,8 @@ INSTALL_HERDR="$(flag_value INSTALL_HERDR)"
 INSTALL_RTK="$(flag_value INSTALL_RTK)"
 INSTALL_CODEGRAPH="$(flag_value INSTALL_CODEGRAPH)"
 INSTALL_CODEGPT="$(flag_value INSTALL_CODEGPT)"
+INSTALL_GH="$(flag_value INSTALL_GH)"
+INSTALL_GLAB="$(flag_value INSTALL_GLAB)"
 INSTALL_TREESITTER_TOOLCHAIN="$(flag_value INSTALL_TREESITTER_TOOLCHAIN)"
 INSTALL_CHROMIUM="$(flag_value INSTALL_CHROMIUM)"
 HERDR_CORE_VERSION="$(flag_value HERDR_CORE_VERSION)"
@@ -68,6 +70,8 @@ docker run --rm -i \
   -e INSTALL_RTK="$INSTALL_RTK" \
   -e INSTALL_CODEGRAPH="$INSTALL_CODEGRAPH" \
   -e INSTALL_CODEGPT="$INSTALL_CODEGPT" \
+  -e INSTALL_GH="$INSTALL_GH" \
+  -e INSTALL_GLAB="$INSTALL_GLAB" \
   -e INSTALL_TREESITTER_TOOLCHAIN="$INSTALL_TREESITTER_TOOLCHAIN" \
   -e INSTALL_CHROMIUM="$INSTALL_CHROMIUM" \
   -e HERDR_CORE_VERSION="$HERDR_CORE_VERSION" \
@@ -195,6 +199,33 @@ if [ "$INSTALL_CODEGPT" = "true" ]; then
     || fail "missing codegpt alias in /root/.zshrc"
 fi
 
+if [ "$INSTALL_GH" = "true" ]; then
+  require_version gh --version
+  [ -x /opt/gh/bin/gh ] || fail "missing gh binary: /opt/gh/bin/gh"
+  [ -L /usr/local/bin/gh ] || fail "/usr/local/bin/gh is not a symlink"
+  [ "$(readlink /usr/local/bin/gh)" = "/opt/gh/bin/gh" ] || fail "gh symlink target mismatch"
+  [ -d /opt/gh ] || fail "missing gh config dir: /opt/gh"
+  [ "${GH_CONFIG_DIR:-}" = "/opt/gh" ] || fail "GH_CONFIG_DIR expected '/opt/gh', got '${GH_CONFIG_DIR:-}'"
+else
+  if [ -e /opt/gh ] || [ -L /opt/gh ] || [ -e /usr/local/bin/gh ] || [ -L /usr/local/bin/gh ]; then
+    fail "gh artifact present without INSTALL_GH=true"
+  fi
+fi
+
+if [ "$INSTALL_GLAB" = "true" ]; then
+  require_version glab --version
+  [ -x /opt/glab/bin/glab ] || fail "missing glab binary: /opt/glab/bin/glab"
+  [ -L /usr/local/bin/glab ] || fail "/usr/local/bin/glab is not a symlink"
+  [ "$(readlink /usr/local/bin/glab)" = "/opt/glab/bin/glab" ] || fail "glab symlink target mismatch"
+  [ -d /opt/glab ] || fail "missing glab install dir: /opt/glab"
+  [ -d /opt/glab-cli ] || fail "missing glab config dir: /opt/glab-cli"
+  [ "${XDG_CONFIG_HOME:-}" = "/opt" ] || fail "XDG_CONFIG_HOME expected '/opt'"
+else
+  if [ -e /opt/glab ] || [ -L /opt/glab ] || [ -e /opt/glab-cli ] || [ -L /opt/glab-cli ] || [ -e /usr/local/bin/glab ] || [ -L /usr/local/bin/glab ]; then
+    fail "glab artifact present without INSTALL_GLAB=true"
+  fi
+fi
+
 if [ "$INSTALL_GO" = "true" ]; then
   require_version go version
 fi
@@ -251,6 +282,13 @@ askpass_username="$(GIT_ACCOUNT=smoke-user GIT_TOKEN=smoke-token /usr/local/bin/
 askpass_password="$(GIT_ACCOUNT=smoke-user GIT_TOKEN=smoke-token /usr/local/bin/git-askpass "Password for 'https://smoke-user@example.com': ")"
 [ "$askpass_username" = "smoke-user" ] || fail "git-askpass returned an unexpected username: ${askpass_username}"
 [ "$askpass_password" = "smoke-token" ] || fail "git-askpass returned an unexpected password"
+# git-askpass: github.com → GH_TOKEN, others → GITLAB_TOKEN, fallback GIT_TOKEN
+gh_askpass_pwd="$(GH_TOKEN=gh-token GITLAB_TOKEN=glab-token GIT_TOKEN=fallback /usr/local/bin/git-askpass "Password for 'https://github.com/owner/repo': ")"
+[ "$gh_askpass_pwd" = "gh-token" ] || fail "git-askpass github pwd expected 'gh-token', got '${gh_askpass_pwd}'"
+glab_askpass_pwd="$(GH_TOKEN=gh-token GITLAB_TOKEN=glab-token /usr/local/bin/git-askpass "Password for 'https://gitlab.example.com/group/proj': ")"
+[ "$glab_askpass_pwd" = "glab-token" ] || fail "git-askpass gitlab pwd expected 'glab-token', got '${glab_askpass_pwd}'"
+fallback_gh_pwd="$(GIT_TOKEN=fallback /usr/local/bin/git-askpass "Password for 'https://github.com/owner/repo': ")"
+[ "$fallback_gh_pwd" = "fallback" ] || fail "git-askpass fallback github expected 'fallback', got '${fallback_gh_pwd}'"
 
 echo "smoke-test: OK"
 SMOKE

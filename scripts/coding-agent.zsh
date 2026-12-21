@@ -209,6 +209,9 @@ coding-agent() {
     -e GIT_USER_EMAIL
     -e GIT_ACCOUNT
     -e GIT_TOKEN
+    -e GH_TOKEN
+    -e GITLAB_TOKEN
+    -e GITLAB_HOST
     -e XDG_CONFIG_HOME=/opt
     -e XDG_STATE_HOME=/opt/nvim-state
     -e HC_SESSION=default
