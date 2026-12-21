@@ -47,6 +47,7 @@ ARG YQ_VERSION
 ARG JQ_VERSION
 ARG GH_VERSION
 ARG GLAB_VERSION
+ARG AGENT_BROWSER_VERSION
 ARG INSTALL_GO
 ARG INSTALL_PYTHON
 ARG INSTALL_DOCKER_DAEMON
@@ -64,6 +65,7 @@ ARG INSTALL_CODEGRAPH
 ARG INSTALL_CODEGPT
 ARG INSTALL_GH
 ARG INSTALL_GLAB
+ARG INSTALL_AGENT_BROWSER
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
 
@@ -104,6 +106,7 @@ ARG CODEGRAPH_VERSION
 ARG CODEGPT_VERSION
 ARG KICKSTART_NVIM_REF
 ARG OPENSTACKCLIENT_REF
+ARG AGENT_BROWSER_VERSION
 ARG INSTALL_GO
 ARG INSTALL_PYTHON
 ARG INSTALL_DOCKER_DAEMON
@@ -119,6 +122,9 @@ ARG INSTALL_HERDR
 ARG INSTALL_RTK
 ARG INSTALL_CODEGRAPH
 ARG INSTALL_CODEGPT
+ARG INSTALL_GH
+ARG INSTALL_GLAB
+ARG INSTALL_AGENT_BROWSER
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
 
@@ -172,6 +178,10 @@ RUN : "${GIT_VERSION:?GIT_VERSION is required; use docker buildx bake -f docker-
     "${INSTALL_RTK:?INSTALL_RTK is required}" \
     "${INSTALL_CODEGRAPH:?INSTALL_CODEGRAPH is required}" \
     "${INSTALL_CODEGPT:?INSTALL_CODEGPT is required}" \
+    "${INSTALL_GH:?INSTALL_GH is required}" \
+    "${INSTALL_GLAB:?INSTALL_GLAB is required}" \
+    "${AGENT_BROWSER_VERSION:?AGENT_BROWSER_VERSION is required}" \
+    "${INSTALL_AGENT_BROWSER:?INSTALL_AGENT_BROWSER is required}" \
     "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}" \
     "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}"
 
@@ -416,6 +426,7 @@ ARG YQ_VERSION
 ARG JQ_VERSION
 ARG GH_VERSION
 ARG GLAB_VERSION
+ARG AGENT_BROWSER_VERSION
 ARG INSTALL_GO
 ARG INSTALL_PYTHON
 ARG INSTALL_DOCKER_DAEMON
@@ -428,6 +439,7 @@ ARG INSTALL_CODEGRAPH
 ARG INSTALL_CODEGPT
 ARG INSTALL_GH
 ARG INSTALL_GLAB
+ARG INSTALL_AGENT_BROWSER
 ARG INSTALL_TREESITTER_TOOLCHAIN
 ARG INSTALL_CHROMIUM
 
@@ -454,6 +466,7 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${JQ_VERSION:?JQ_VERSION is required}" \
     "${GH_VERSION:?GH_VERSION is required}" \
     "${GLAB_VERSION:?GLAB_VERSION is required}" \
+    "${AGENT_BROWSER_VERSION:?AGENT_BROWSER_VERSION is required}" \
     "${INSTALL_GO:?INSTALL_GO is required}" \
     "${INSTALL_PYTHON:?INSTALL_PYTHON is required}" \
     "${INSTALL_DOCKER_DAEMON:?INSTALL_DOCKER_DAEMON is required}" \
@@ -466,6 +479,7 @@ RUN : "${TARGETARCH:?TARGETARCH is required}" \
     "${INSTALL_CODEGPT:?INSTALL_CODEGPT is required}" \
     "${INSTALL_GH:?INSTALL_GH is required}" \
     "${INSTALL_GLAB:?INSTALL_GLAB is required}" \
+    "${INSTALL_AGENT_BROWSER:?INSTALL_AGENT_BROWSER is required}" \
     "${INSTALL_TREESITTER_TOOLCHAIN:?INSTALL_TREESITTER_TOOLCHAIN is required}" \
     "${INSTALL_CHROMIUM:?INSTALL_CHROMIUM is required}"
 
@@ -790,6 +804,22 @@ RUN if [ "${INSTALL_CODEGPT}" = "true" ]; then \
         codegpt version >/dev/null; \
     fi
 
+# agent-browser — binary in /opt, symlink in /usr/local/bin
+RUN if [ "${INSTALL_AGENT_BROWSER}" = "true" ]; then \
+        case "${TARGETARCH}" in \
+            amd64) agent_browser_arch=x64 ;; \
+            arm64) agent_browser_arch=arm64 ;; \
+            *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+        esac && \
+        mkdir -p /opt/agent-browser/bin && \
+        curl -fsSL "https://github.com/vercel-labs/agent-browser/releases/download/${AGENT_BROWSER_VERSION}/agent-browser-linux-${agent_browser_arch}" \
+            -o /opt/agent-browser/bin/agent-browser && \
+        chmod 0755 /opt/agent-browser/bin/agent-browser && \
+        ln -sfn /opt/agent-browser/bin/agent-browser /usr/local/bin/agent-browser && \
+        chmod -R a+rX /opt/agent-browser 2>/dev/null || true && \
+        agent-browser --version >/dev/null; \
+    fi
+
 # Install herdr-core (hc), standalone TUI binaries, and their configs from the
 # builder stage. When INSTALL_HERDR != "true", /herdr-install contains only
 # empty directories so nothing leaks into any runtime layer.
@@ -804,7 +834,7 @@ COPY config/git-graph/config.toml /opt/git-graph/config.toml
 # 注意：重型目錄（/opt/nvim-data, /opt/nvim-state, /opt/nvim-cache, /opt/codex, /opt/codegraph）
 # 已在各自創建層處理權限或由 common.sh 依需求逐一修復（避免 640M copy-up 膨脹 + 啟動 255s 延遲），此處僅保留輕量目錄創建。
 # /opt 本身需 0777，否則 host-user 無法在 /opt 下新建 git-graph 等 XDG 子目錄（git-igitt 需要 /opt/git-graph）。
-RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache /opt/git-graph /opt/gh /opt/glab /opt/glab-cli /workspaces && \
+RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache /opt/git-graph /opt/gh /opt/glab /opt/glab-cli /opt/agent-browser /workspaces && \
     chmod 0777 /opt /workspaces 2>/dev/null || true && \
     chmod 0777 /opt/git-graph /opt/gh /opt/glab-cli 2>/dev/null || true && \
     chmod 0755 /usr/local/lib/coding-agent 2>/dev/null || true && \
@@ -832,6 +862,9 @@ RUN if [ "${INSTALL_CODEGPT}" != "true" ]; then \
 # gh/glab configs are already under /opt via XDG_CONFIG_HOME/GH_CONFIG_DIR; clean up when disabled.
 RUN if [ "${INSTALL_GH}" != "true" ]; then rm -rf /opt/gh; fi && \
     if [ "${INSTALL_GLAB}" != "true" ]; then rm -rf /opt/glab /opt/glab-cli; fi
+
+# agent-browser binary lives in /opt; clean up when disabled.
+RUN if [ "${INSTALL_AGENT_BROWSER}" != "true" ]; then rm -rf /opt/agent-browser /usr/local/bin/agent-browser; fi
 
 ENV PATH="/root/.local/bin:${PATH}" \
     XDG_CONFIG_HOME="/opt" \

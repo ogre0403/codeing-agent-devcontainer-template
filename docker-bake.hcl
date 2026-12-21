@@ -166,6 +166,10 @@ variable "GLAB_VERSION" {
   default = "1.140.0"
 }
 
+variable "AGENT_BROWSER_VERSION" {
+  default = "v0.45.1"
+}
+
 # Optional feature switches. Defaults preserve the current feature set.
 variable "INSTALL_GO" {
   default = "true"
@@ -235,6 +239,10 @@ variable "INSTALL_GLAB" {
   default = "true"
 }
 
+variable "INSTALL_AGENT_BROWSER" {
+  default = "true"
+}
+
 variable "INSTALL_TREESITTER_TOOLCHAIN" {
   default = "false"
 }
@@ -300,6 +308,7 @@ target "coding-agent" {
     JQ_VERSION                       = JQ_VERSION
     GH_VERSION                       = GH_VERSION
     GLAB_VERSION                     = GLAB_VERSION
+    AGENT_BROWSER_VERSION            = AGENT_BROWSER_VERSION
     INSTALL_GO                       = INSTALL_GO
     INSTALL_PYTHON                   = INSTALL_PYTHON
     INSTALL_DOCKER_DAEMON            = INSTALL_DOCKER_DAEMON
@@ -317,6 +326,7 @@ target "coding-agent" {
     INSTALL_CODEGPT                  = INSTALL_CODEGPT
     INSTALL_GH                       = INSTALL_GH
     INSTALL_GLAB                     = INSTALL_GLAB
+    INSTALL_AGENT_BROWSER            = INSTALL_AGENT_BROWSER
     INSTALL_TREESITTER_TOOLCHAIN     = INSTALL_TREESITTER_TOOLCHAIN
     INSTALL_CHROMIUM                 = INSTALL_CHROMIUM
   }

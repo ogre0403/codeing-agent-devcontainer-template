@@ -68,3 +68,12 @@ tmp=$(mktemp -d)
 git clone https://github.com/DreambigOu/ELI5.git "$tmp/skills"
 cp -a -- "$tmp"/skills/skills/eli5 ~/.agents/skills/
 rm -rf "$tmp"
+
+# Install agent-browser skill via official registry (https://skills.sh)
+# 官方指令：npx skills add vercel-labs/agent-browser，統一安裝到 ~/.agents/skills
+mkdir -p ~/.agents/skills
+if command -v npx >/dev/null 2>&1; then
+    npx -y skills add vercel-labs/agent-browser -g -y || echo "install_skills: warning: failed to install agent-browser skill" >&2
+else
+    echo "install_skills: npx not found; skipping agent-browser skill" >&2
+fi
