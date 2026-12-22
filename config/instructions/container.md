@@ -1,0 +1,18 @@
+# Container 環境運作注意事項
+
+> 你現在在容器內，行為與 host 不一樣。
+
+## 瀏覽器 CDP
+- 容器內要連 host 的 browser，請用 `http://0.250.250.254:9222`，不是 `localhost:9222` / `127.0.0.1:9222`
+- 範例：`chrome-devtools-mcp --browserUrl http://0.250.250.254:9222`、`agent-browser`、`playwright` 的 `browserURL` 都改此位址
+
+## 檔案系統
+- host 目錄掛進 `/workspaces/<repo>`，在容器內請操作 `/workspaces` 下路徑，不要用 host 絕對路徑
+- `/workspaces`、`$HOME` 的權限與 host 不同，寫檔後 host 上可能顯示為 `root:root`
+
+## 網路
+- `localhost` 在容器內指向容器自己，不是 host；要連 host 服務請用 `host.docker.internal` 或 `0.250.250.254`
+
+## Docker
+- 本容器是 docker-outside-of-docker，透過掛入 host 的 `/var/run/docker.sock` 執行 `docker` 指令，實際跑在 host 上
+- `docker run -v` / `docker compose` 的路徑掛載請寫 host 路徑，不是容器內的路徑，否則 host 找不到路徑會掛載失敗

@@ -626,6 +626,33 @@ common_init() {
     fi
     ln -sfn "$_home/.agents/skills" "$_home/.claude/skills" 2>/dev/null || true
 
+    # Image 級 container 注意事項：/opt/coding-agent 非 volume，link/注入到各工具實際讀取位置（處理 volume 蓋掉 image 層）
+    if [ ! -f /opt/coding-agent/instructions.md ] && [ -f "$_home/.config/opencode/../../../workspaces/codeing-agent-devcontainer/config/instructions/container.md" ]; then
+        mkdir -p /opt/coding-agent 2>/dev/null || true
+        cp "$_home/.config/opencode/../../../workspaces/codeing-agent-devcontainer/config/instructions/container.md" /opt/coding-agent/instructions.md 2>/dev/null || true
+    fi
+    if [ ! -f /opt/coding-agent/instructions.md ] && [ -f "/workspaces/codeing-agent-devcontainer/config/instructions/container.md" ]; then
+        mkdir -p /opt/coding-agent 2>/dev/null || true
+        cp "/workspaces/codeing-agent-devcontainer/config/instructions/container.md" /opt/coding-agent/instructions.md 2>/dev/null || true
+    fi
+    if [ -f /opt/coding-agent/instructions.md ]; then
+        mkdir -p "$_home/.config/opencode" "$_home/.codex" "$_home/.claude_setting/claude" /opt/opencode 2>/dev/null || true
+        # opencode 全域（log: watcher /root/.config/opencode/AGENTS.md + /opt/opencode/AGENTS.md）- 原本為空，直接 link
+        [ ! -e "$_home/.config/opencode/AGENTS.md" ] && ln -sfn /opt/coding-agent/instructions.md "$_home/.config/opencode/AGENTS.md" 2>/dev/null || true
+        [ ! -e /opt/opencode/AGENTS.md ] && ln -sfn /opt/coding-agent/instructions.md /opt/opencode/AGENTS.md 2>/dev/null || true
+        # codex/claude 全域已有內容（RTK + CodeGraph），用 @ 引用追加而非覆蓋
+        if [ -f "$_home/.codex/AGENTS.md" ] && ! grep -q "coding-agent/instructions" "$_home/.codex/AGENTS.md" 2>/dev/null; then
+            printf '\n@%s\n' "/opt/coding-agent/instructions.md" >> "$_home/.codex/AGENTS.md" 2>/dev/null || true
+        elif [ ! -e "$_home/.codex/AGENTS.md" ]; then
+            ln -sfn /opt/coding-agent/instructions.md "$_home/.codex/AGENTS.md" 2>/dev/null || true
+        fi
+        if [ -f "$_home/.claude_setting/claude/CLAUDE.md" ] && ! grep -q "coding-agent/instructions" "$_home/.claude_setting/claude/CLAUDE.md" 2>/dev/null; then
+            printf '\n@%s\n' "/opt/coding-agent/instructions.md" >> "$_home/.claude_setting/claude/CLAUDE.md" 2>/dev/null || true
+        elif [ ! -e "$_home/.claude_setting/claude/CLAUDE.md" ]; then
+            ln -sfn /opt/coding-agent/instructions.md "$_home/.claude_setting/claude/CLAUDE.md" 2>/dev/null || true
+        fi
+    fi
+
     # Compatibility: if volumes were mounted at /root but HOME is now different (migration case),
     # symlink them so tools still find data.
     if [ "$_home" != "/root" ]; then

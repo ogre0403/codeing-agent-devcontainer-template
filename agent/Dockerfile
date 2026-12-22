@@ -827,6 +827,7 @@ COPY --from=herdr-builder /herdr-install/ /
 
 COPY config/tmux/tmux.conf /root/.tmux.conf
 COPY config/git-graph/config.toml /opt/git-graph/config.toml
+COPY config/instructions/container.md /opt/coding-agent/instructions.md
 
 # --- permission fix before small-file COPYs (cacheable) ----------------------
 # 目的：chmod 不依賴 agent/config 等小檔案，避免不相關檔案一改就讓整段 chmod cache 失效。
