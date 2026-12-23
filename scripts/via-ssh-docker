@@ -1,0 +1,14 @@
+#!/bin/sh
+# POSIX sh version - no bashisms
+host="$1"
+container="$2"
+remote="$3"
+if [ -z "$host" ] || [ -z "$container" ] || [ -z "$remote" ]; then
+  echo "Usage: $0 <ssh-target> <container> <remote_line>" >&2
+  exit 2
+fi
+# shell-quote remote for sh: wrap in single quotes, escape inner '
+# shellcheck disable=SC1003
+q=$(printf %s "$remote" | sed "s/'/'\\\\''/g")
+q="'$q'"
+exec ssh "$host" "docker exec -i $container sh -c $q -- $q"
