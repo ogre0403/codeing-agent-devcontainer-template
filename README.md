@@ -352,7 +352,7 @@ A relative file argument also works from the mounted working directory. Without 
 Neovim opens `WORKSPACE_FOLDER`.
 
 
-The `coding-agent()` implementation is maintained in `scripts/coding-agent.zsh`.
+The `coding-agent()` implementation is maintained in `scripts/coding-agent.bash` (bash 3.2+ compatible, including macOS default bash) and `scripts/coding-agent.zsh` (zsh 5.9+). Both provide identical container startup, mount, network and `--via` behavior; file selection is handled by the installer.
 It starts the container in background daemon mode (`--rm --init -d`, running
 `herdr-remote-entrypoint` with `hc server` and an isolated tmpfs for
 `/opt/nvim-state/herdr-core`), waits until `hc server` is ready, and prints the
@@ -380,16 +380,26 @@ coding-agent --workspace-volume ../shared-lib \
 
 ### Install or update `coding-agent()`
 
-Use the repository script to install the function into zsh. Running it again
-updates the managed block instead of adding a duplicate:
+The installer auto-detects the interactive shell that will load the rc file (parent process chain up to 3 levels via `ps -o comm=`, fallback to `basename $SHELL`; parent chain takes precedence) and installs to the appropriate default file (`$HOME/.bashrc` for bash, `${ZDOTDIR:-$HOME}/.zshrc` for zsh). Running it again updates the managed block without duplicates, and a bash install overwrites a previous zsh block in the same file (and vice versa) without leaving duplicate markers.
 
 ```shell
+# Auto-detect (no args) — installs to $HOME/.bashrc or ${ZDOTDIR:-$HOME}/.zshrc
 ./scripts/install-coding-agent.sh
-source ~/.zshrc
+source ~/.bashrc  # or source ~/.zshrc
+
+# Explicit shell selection
+./scripts/install-coding-agent.sh --shell bash
+./scripts/install-coding-agent.sh --shell zsh
+./scripts/install-coding-agent.sh --shell auto  # force auto-detection
+
+# Custom file — --file and --shell are orthogonal
+./scripts/install-coding-agent.sh --file ~/.config/zsh/.zshrc --shell zsh
+./scripts/install-coding-agent.sh --shell bash --file /tmp/custom-rc
+./scripts/install-coding-agent.sh --shell auto --file /tmp/custom-rc
+
+# Environment variable (lowest priority; --shell overrides it)
+CODING_AGENT_SHELL=bash ./scripts/install-coding-agent.sh
+CODING_AGENT_SHELL=zsh ./scripts/install-coding-agent.sh --file /tmp/custom-rc
 ```
 
-To use another zsh configuration file:
-
-```shell
-./scripts/install-coding-agent.sh --file ~/.config/zsh/.zshrc
-```
+If auto-detection fails (neither parent chain nor `$SHELL` indicates bash/zsh), the script exits with `Unable to detect shell. Please specify --shell bash|zsh` and does not modify any file. `CODING_AGENT_SHELL` only accepts `bash` or `zsh` (`auto` is invalid and will error). All error cases (`--help` excluded) write to stderr, exit non-zero, and leave rc files untouched; `--help`/`-h` prints to stdout and exits 0.

@@ -63,7 +63,7 @@ coding-agent() {
           return 2
         fi
 
-        local existing_volume
+        local existing_volume=""
         for existing_volume in "${readwrite_volumes[@]}"; do
           if [[ "${existing_volume##*|}" == "$workspace_name" ]]; then
             print -u2 "coding-agent: duplicate workspace directory name: $workspace_name"
