@@ -63,7 +63,7 @@
 #### Scenario: 首次執行建立全部 6 個具名 terminal
 
 - **WHEN** `hc server` 已就緒且目標機器/session 目前無屬於 `/workspaces/demo` 的受管 terminal 亦無佔用目標 `--name` 的衝突 terminal，執行 `./scripts/init-workspace.sh --cwd /workspaces/demo`
-- **THEN** `hc ls --all --json` 與 labels 查詢 SHALL 包含對應 `/workspaces/demo` 的 6 個 `state == "live"` 且 `cwd` 皆為 `/workspaces/demo` 的 terminals（名稱為 `<role>-<hash16>`，如 `opencode-<hash16>`、`codex-<hash16>`、`file-viewer-<hash16>`、`openspec-<hash16>`、`git-<hash16>`、`shell-<hash16>`；分別執行 `opencode --auto`、`codex --dangerously-bypass-approvals-and-sandbox`、`herdr-file-viewer`、`herdr-openspec ui`、`git-igitt`/`git-igtii`/`git-graph` 與預設登入 shell），且各筆之 `hc get <address> --json` SHALL 皆包含 `managed_by=init-workspace`、`role=<role>`、`workspace_cwd=/workspaces/demo` 與階段三同步後之 `herdr.*` labels
+- **THEN** `hc ls --all --json` 與 labels 查詢 SHALL 包含對應 `/workspaces/demo` 的 6 個 `state == "live"` 且 `cwd` 皆為 `/workspaces/demo` 的 terminals（名稱為 `<role>-<hash16>`，如 `opencode-<hash16>`、`codex-<hash16>`、`file-viewer-<hash16>`、`openspec-<hash16>`、`git-<hash16>`、`shell-<hash16>`；分別執行 `opencode --auto`、`codex --dangerously-bypass-approvals-and-sandbox`、`herdr-file-viewer`、`herdr-openspec ui`、`tig` 與預設登入 shell），且各筆之 `hc get <address> --json` SHALL 皆包含 `managed_by=init-workspace`、`role=<role>`、`workspace_cwd=/workspaces/demo` 與階段三同步後之 `herdr.*` labels
 - **AND** `file-viewer` terminal SHALL 直接讀取 `$XDG_CONFIG_HOME/herdr-file-viewer/config.toml` 設定，無需 `HERDR_PLUGIN_CONFIG_DIR`
 
 #### Scenario: openspec 依目標 cwd 於有限期限內自動開啟 tasks 分頁
@@ -75,7 +75,7 @@
 
 #### Scenario: 單一工具缺失時降級而不中斷其餘 terminal
 
-- **WHEN** 目標機器環境缺少部分工具（例如未安裝 `codex`、`herdr-file-viewer`、`herdr-openspec` 或 `git-igitt`）時執行腳本
+- **WHEN** 目標機器環境缺少部分工具（例如未安裝 `codex`、`herdr-file-viewer`、`herdr-openspec` 或 `tig`）時執行腳本
 - **THEN** 腳本 SHALL 經由目標 Core（`hc exec --cwd "$CWD"`，遠端帶 `--on` 並包外層本機逾時）在與 `hc run` 相同的 Core 環境下將各工具正規化為經驗證的可執行絕對路徑並以完整結構化 JSON 區分「工具不存在」與「整次探測失敗」（探測失敗須於清除舊 terminals 前中止）；已解析工具 SHALL 以絕對路徑交給 `hc run`，預設 `shell` 項目 SHALL 以無 argv 的 `hc run` 啟動以套用 Core 預設 shell 設定，缺失工具則輸出警告並略過（或降級為空 shell）且其餘可用 terminals SHALL 正常建立
 
 ### Requirement: 支援指定遠端機器與本機 session
