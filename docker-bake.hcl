@@ -10,10 +10,6 @@ variable "NODE_BASE" {
   default = "node@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389"
 }
 
-variable "RUST_GIT_TOOLS_BASE" {
-  default = "rust@sha256:9a7159329166b45f453351a077367f501aa3e98378f7e327530e7966a139d05f"
-}
-
 variable "RUST_HERDR_BASE" {
   default = "rust@sha256:31ee7fc65186be7e0e0ccb3f2ca305f14e4739e7642a1ae65753aa5d7b874523"
 }
@@ -24,18 +20,6 @@ variable "TARGETARCH" {
 
 variable "GIT_VERSION" {
   default = "2.56.1"
-}
-
-variable "GIT_IGITT_VERSION" {
-  default = "0.2.1"
-}
-
-variable "GIT_GRAPH_VERSION" {
-  default = "0.9.1"
-}
-
-variable "LIBGIT2_SYS_VERSION" {
-  default = "0.18.8+1.9.7"
 }
 
 variable "HERDR_CORE_VERSION" {
@@ -270,12 +254,8 @@ target "coding-agent" {
   tags       = [CODING_AGENT_IMAGE]
   args = {
     NODE_BASE                        = NODE_BASE
-    RUST_GIT_TOOLS_BASE              = RUST_GIT_TOOLS_BASE
     RUST_HERDR_BASE                  = RUST_HERDR_BASE
     GIT_VERSION                      = GIT_VERSION
-    GIT_IGITT_VERSION                = GIT_IGITT_VERSION
-    GIT_GRAPH_VERSION                = GIT_GRAPH_VERSION
-    LIBGIT2_SYS_VERSION              = LIBGIT2_SYS_VERSION
     HERDR_CORE_VERSION               = HERDR_CORE_VERSION
     HERDR_CORE_SHA256_LINUX_X86_64   = HERDR_CORE_SHA256_LINUX_X86_64
     HERDR_CORE_SHA256_LINUX_AARCH64  = HERDR_CORE_SHA256_LINUX_AARCH64

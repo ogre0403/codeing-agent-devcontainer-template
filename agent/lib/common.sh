@@ -416,11 +416,10 @@ prepare_host_user() {
     mkdir -p /opt/nvim-cache 2>/dev/null || true
     chmod 0777 /opt/nvim-cache 2>/dev/null || true
     # Ensure XDG dirs for nvim/opencode are writable
-    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/git-graph /opt/gh /opt/glab /opt/glab-cli /opt/venv 2>/dev/null || true
-    chmod 0777 /opt/nvim-data /opt/nvim-state /opt/nvim-cache /opt/git-graph /opt/gh /opt/glab-cli 2>/dev/null || true
+    mkdir -p /opt/nvim-data /opt/nvim-state /opt/opencode /opt/codex /opt/gh /opt/glab /opt/glab-cli /opt/venv 2>/dev/null || true
+    chmod 0777 /opt/nvim-data /opt/nvim-state /opt/nvim-cache /opt/gh /opt/glab-cli 2>/dev/null || true
     # /opt/venv 為共用 venv，需確保一般 user 可讀寫（pip install），避免重蹈 nvim-data 權限問題
     if [ -d /opt/venv ]; then chmod 0777 /opt/venv 2>/dev/null || true; fi
-    # /opt 本身需 0777，否則 host-user 無法在 XDG_CONFIG_HOME=/opt 下新建 git-graph 等子目錄（git-igitt 會 Permission denied）
     chmod 0777 /opt 2>/dev/null || true
 
     # Ownership fixes — keep shallow where possible for speed.
@@ -509,12 +508,7 @@ prepare_host_user() {
         fi
     done
     unset _fix_path
-    # /opt 需檢查寫權限（git-igitt 要在 /opt/git-graph 下建檔），而 /opt/codegpt、/opt/herdr-core、/opt/herdr-file-viewer 僅需讀執行
     if [ -d /opt ] && ! _has_other_w /opt 2>/dev/null; then chmod 0777 /opt 2>/dev/null || true; fi
-    # git-igitt/git-graph 共用 XDG_CONFIG_HOME=/opt，需確保子目錄可寫
-    if [ -d /opt/git-graph ] || mkdir -p /opt/git-graph 2>/dev/null; then
-        if [ -d /opt/git-graph ] && ! _has_other_w /opt/git-graph 2>/dev/null; then chmod 0777 /opt/git-graph 2>/dev/null || true; fi
-    fi
     for opt_path in /opt/codegpt /opt/herdr-core /opt/herdr-file-viewer /opt/gh /opt/glab; do
         if [ -d "$opt_path" ]; then
             if ! _has_other_rx "$opt_path" 2>/dev/null; then

@@ -1,0 +1,10 @@
+# Tig configuration - 放在 /opt 目錄下 tig 專用的目錄內
+# 此檔案在建置時會被複製到 /opt/tig/config
+# 經由 ENV XDG_CONFIG_HOME=/opt 自動載入 (即 $XDG_CONFIG_HOME/tig/config)
+# 參考: tigrc(5) - main-view-id-display, main-view-id-width
+
+set main-view-id-display = yes
+set main-view-id-width = 10
+
+# 按 a 來回切換 tig <-> tig --all
+bind generic a :toggle main-options --all

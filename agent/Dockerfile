@@ -9,12 +9,8 @@
 # without the bake file fails fast instead of silently using stale versions.
 
 ARG NODE_BASE
-ARG RUST_GIT_TOOLS_BASE
 ARG RUST_HERDR_BASE
 ARG GIT_VERSION
-ARG GIT_IGITT_VERSION
-ARG GIT_GRAPH_VERSION
-ARG LIBGIT2_SYS_VERSION
 ARG HERDR_CORE_VERSION
 ARG HERDR_CORE_SHA256_LINUX_X86_64
 ARG HERDR_CORE_SHA256_LINUX_AARCH64
@@ -75,9 +71,6 @@ ARG INSTALL_CHROMIUM
 FROM ${NODE_BASE} AS git-builder
 
 ARG GIT_VERSION
-ARG GIT_IGITT_VERSION
-ARG GIT_GRAPH_VERSION
-ARG LIBGIT2_SYS_VERSION
 ARG HERDR_CORE_VERSION
 ARG HERDR_CORE_SHA256_LINUX_X86_64
 ARG HERDR_CORE_SHA256_LINUX_AARCH64
@@ -132,9 +125,6 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
 # Fail before any expensive work if a build input is missing.
 RUN : "${GIT_VERSION:?GIT_VERSION is required; use docker buildx bake -f docker-bake.hcl}" \
-    "${GIT_IGITT_VERSION:?GIT_IGITT_VERSION is required}" \
-    "${GIT_GRAPH_VERSION:?GIT_GRAPH_VERSION is required}" \
-    "${LIBGIT2_SYS_VERSION:?LIBGIT2_SYS_VERSION is required}" \
     "${HERDR_CORE_VERSION:?HERDR_CORE_VERSION is required}" \
     "${HERDR_CORE_SHA256_LINUX_X86_64:?HERDR_CORE_SHA256_LINUX_X86_64 is required}" \
     "${HERDR_CORE_SHA256_LINUX_AARCH64:?HERDR_CORE_SHA256_LINUX_AARCH64 is required}" \
@@ -208,58 +198,6 @@ RUN curl -fL "https://github.com/git/git/archive/refs/tags/v${GIT_VERSION}.tar.g
     make -C /tmp/git prefix=/usr/local DESTDIR=/git-install NO_GETTEXT=YesPlease NO_TCLTK=YesPlease install && \
     find /git-install -type f -exec sh -c 'file "$1" | grep -q "ELF" && strip "$1"' _ {} \; && \
     rm -rf /tmp/git /tmp/git.tar.gz
-
-# ---------------------------------------------------------------------------
-# Build stage: Rust Git tools
-# ---------------------------------------------------------------------------
-FROM ${RUST_GIT_TOOLS_BASE} AS git-tools-builder
-
-ARG GIT_IGITT_VERSION
-ARG GIT_GRAPH_VERSION
-ARG LIBGIT2_SYS_VERSION
-
-SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-
-RUN : "${GIT_IGITT_VERSION:?GIT_IGITT_VERSION is required}" \
-    "${GIT_GRAPH_VERSION:?GIT_GRAPH_VERSION is required}" \
-    "${LIBGIT2_SYS_VERSION:?LIBGIT2_SYS_VERSION is required}"
-
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        build-essential \
-        ca-certificates \
-        curl \
-        patch \
-        pkg-config \
-        zlib1g-dev
-
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    curl -fL "https://github.com/git-bahn/git-graph/archive/refs/tags/v${GIT_GRAPH_VERSION}.tar.gz" -o /tmp/git-graph.tar.gz && \
-    mkdir -p /tmp/git-graph && \
-    tar -C /tmp/git-graph --strip-components=1 -xzf /tmp/git-graph.tar.gz && \
-    cargo build --release --locked \
-        --manifest-path /tmp/git-graph/Cargo.toml \
-        --features git2/vendored-libgit2 && \
-    install -Dm755 /tmp/git-graph/target/release/git-graph /git-tools-install/usr/local/bin/git-graph && \
-    strip /git-tools-install/usr/local/bin/git-graph && \
-    rm -rf /tmp/git-graph /tmp/git-graph.tar.gz
-
-COPY patch/git-igitt-delta.patch /tmp/git-igitt-delta.patch
-
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    curl -fL "https://github.com/git-bahn/git-igitt/archive/refs/tags/v${GIT_IGITT_VERSION}.tar.gz" -o /tmp/git-igitt.tar.gz && \
-    mkdir -p /tmp/git-igitt && \
-    tar -C /tmp/git-igitt --strip-components=1 -xzf /tmp/git-igitt.tar.gz && \
-    patch -p1 -d /tmp/git-igitt < /tmp/git-igitt-delta.patch && \
-    cargo update --manifest-path /tmp/git-igitt/Cargo.toml \
-        -p libgit2-sys --precise "${LIBGIT2_SYS_VERSION}" && \
-    cargo build --release --locked \
-        --manifest-path /tmp/git-igitt/Cargo.toml \
-        --features git2/vendored-libgit2 && \
-    install -Dm755 /tmp/git-igitt/target/release/git-igitt /git-tools-install/usr/local/bin/git-igitt && \
-    strip /git-tools-install/usr/local/bin/git-igitt && \
-    rm -rf /tmp/git-igitt /tmp/git-igitt.tar.gz /tmp/git-igitt-delta.patch
 
 # ---------------------------------------------------------------------------
 # Build stage: herdr-core (hc) and standalone TUI binaries
@@ -509,6 +447,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         jq \
         python3 \
         ripgrep \
+        tig \
         tmux \
         tzdata \
         unzip \
@@ -522,13 +461,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev; \
     fi
 
+RUN tig --version && tig --help >/dev/null
+
 # Git compiled, stripped, and reduced in the builder stage.
 COPY --from=git-builder /git-install/usr/local/ /usr/local/
 RUN git --version
-
-# git-graph and git-igitt compiled and stripped in the builder stage.
-COPY --from=git-tools-builder /git-tools-install/usr/local/bin/ /usr/local/bin/
-RUN git-graph --help >/dev/null && git-igitt --help >/dev/null
 
 # Docker client components only; the daemon is an explicit opt-in.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -826,7 +763,6 @@ RUN if [ "${INSTALL_AGENT_BROWSER}" = "true" ]; then \
 COPY --from=herdr-builder /herdr-install/ /
 
 COPY config/tmux/tmux.conf /root/.tmux.conf
-COPY config/git-graph/config.toml /opt/git-graph/config.toml
 COPY config/instructions/container.md /opt/coding-agent/instructions.md
 
 # --- permission fix before small-file COPYs (cacheable) ----------------------
@@ -834,10 +770,9 @@ COPY config/instructions/container.md /opt/coding-agent/instructions.md
 # 做法：把目錄權限修正移到 COPY 之前，檔案權限改用 COPY --chmod 直接指定。
 # 注意：重型目錄（/opt/nvim-data, /opt/nvim-state, /opt/nvim-cache, /opt/codex, /opt/codegraph）
 # 已在各自創建層處理權限或由 common.sh 依需求逐一修復（避免 640M copy-up 膨脹 + 啟動 255s 延遲），此處僅保留輕量目錄創建。
-# /opt 本身需 0777，否則 host-user 無法在 /opt 下新建 git-graph 等 XDG 子目錄（git-igitt 需要 /opt/git-graph）。
-RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache /opt/git-graph /opt/gh /opt/glab /opt/glab-cli /opt/agent-browser /workspaces && \
+RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache /opt/gh /opt/glab /opt/glab-cli /opt/agent-browser /opt/tig /workspaces && \
     chmod 0777 /opt /workspaces 2>/dev/null || true && \
-    chmod 0777 /opt/git-graph /opt/gh /opt/glab-cli 2>/dev/null || true && \
+    chmod 0777 /opt/gh /opt/glab-cli 2>/dev/null || true && \
     chmod 0755 /usr/local/lib/coding-agent 2>/dev/null || true && \
     chmod 0755 /usr/local/bin/opencode /usr/local/bin/openstack 2>/dev/null || true
 
@@ -852,6 +787,8 @@ COPY --chmod=0755 agent/git-askpass.sh /usr/local/bin/git-askpass
 COPY --chmod=0644 config/opencode/opencode.json /opt/opencode/opencode.json
 COPY --chmod=0644 config/opencode/cli.json /opt/opencode/cli.json
 COPY --chmod=0644 config/codegpt/codegpt.yaml /opt/codegpt/codegpt.yaml
+COPY --chmod=0644 config/tig/config /opt/tig/config
+RUN ln -sfn config /opt/tig/tigrc
 RUN ln -sf /usr/local/bin/init-workspace.sh /usr/local/bin/init-workspace
 
 # CodeGPT ignores XDG_CONFIG_HOME, so point every invocation at the managed

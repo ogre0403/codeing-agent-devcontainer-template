@@ -6,7 +6,7 @@
 #   2. codex       — codex --dangerously-bypass-approvals-and-sandbox
 #   3. file-viewer — herdr-file-viewer（直接讀取 $XDG_CONFIG_HOME/herdr-file-viewer/config.toml）
 #   4. openspec    — herdr-openspec ui（可依目標 cwd 自動開啟第一個 active change 的 tasks 分頁）
-#   5. git         — 依序嘗試 git-igitt / git-igtii / git-graph
+#   5. git         — tig
 #   6. shell       — 無 argv 啟動，套用 Core config.toml 的 shell 設定（/bin/zsh -l）
 #
 # 共享客戶端佈局（同步寫入目標 Core 的 `herdr-app` JSON document，供 `hc-tui` 與 `herdr-app` 共用）：
@@ -222,7 +222,7 @@ if [ "$DRY_RUN" = true ]; then
     else
       printf '[dry-run]   (openspec 自動導覽已停用: --no-openspec-auto-open)\n'
     fi
-    printf '[dry-run]   %s run --bg --no-parent --no-notify --name git-<cwd_hash16>%s --cwd %q --label managed_by=init-workspace --label role=git --label workspace_cwd=<canonical_cwd> --label herdr.seen=0 --label herdr.title=git -- <resolved-git-igitt|git-igtii|git-graph>\n' \
+    printf '[dry-run]   %s run --bg --no-parent --no-notify --name git-<cwd_hash16>%s --cwd %q --label managed_by=init-workspace --label role=git --label workspace_cwd=<canonical_cwd> --label herdr.seen=0 --label herdr.title=git -- <resolved-tig>\n' \
       "$HC_BIN" "$_on_preview" "$CWD"
     printf '[dry-run]   %s run --bg --no-parent --no-notify --name shell-<cwd_hash16>%s --cwd %q --label managed_by=init-workspace --label role=shell --label workspace_cwd=<canonical_cwd> --label herdr.seen=0 --label herdr.title=shell\n' \
       "$HC_BIN" "$_on_preview" "$CWD"
@@ -355,7 +355,7 @@ MANAGED_SPECS = [
     {"name": "codex",       "role": "codex",       "title": "codex",    "tools": ["codex"],                             "args": ["--dangerously-bypass-approvals-and-sandbox"]},
     {"name": "file-viewer", "role": "file-viewer", "title": "tree",     "tools": ["herdr-file-viewer"],                 "args": []},
     {"name": "openspec",    "role": "openspec",    "title": "openspec", "tools": ["herdr-openspec"],                    "args": ["ui"]},
-    {"name": "git",         "role": "git",         "title": "git",      "tools": ["git-igitt", "git-igtii", "git-graph"], "args": []},
+    {"name": "git",         "role": "git",         "title": "git",      "tools": ["tig"], "args": []},
     {"name": "shell",       "role": "shell",       "title": "shell",    "tools": [],                                    "args": []},
 ]
 MANAGED_NAMES = {s["name"] for s in MANAGED_SPECS}
@@ -370,9 +370,7 @@ PROBE_CANDIDATES = [
     "herdr-file-viewer",
     "herdr-openspec",
     "openspec",
-    "git-igitt",
-    "git-igtii",
-    "git-graph",
+    "tig",
 ]
 VALID_TERMINAL_STATES = {"live", "finished"}
 VALID_MACHINE_STATES = {"connecting", "connected", "needs_login", "unreachable"}
