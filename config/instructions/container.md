@@ -16,3 +16,7 @@
 ## Docker
 - 本容器是 docker-outside-of-docker，透過掛入 host 的 `/var/run/docker.sock` 執行 `docker` 指令，實際跑在 host 上
 - `docker run -v` / `docker compose` 的路徑掛載請寫 host 路徑，不是容器內的路徑，否則 host 找不到路徑會掛載失敗
+
+## 功能開發前
+- 先確認容器內有無所需工具（例如 `command -v <tool>` 檢查）
+- 缺工具時，可從 host 用 `docker exec` 以 root 身份進容器安裝（例如 `docker exec -u 0 -it <container> bash`）
