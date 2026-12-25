@@ -1,5 +1,8 @@
 {
     "$schema": "https://opencode.ai/config.json",
+    "policies": [
+        { "action": "provider.use", "resource": "gitlab", "effect": "deny" }
+    ],
     "plugins": [
     {
       "package": "opencode-github-copilot-usage",
@@ -39,6 +42,15 @@
         }
     },
    "providers": {
+    // Azure uses this API key; its resource name comes from
+    // AZURE_COGNITIVE_SERVICES_RESOURCE_NAME (already forwarded by devcontainer.json).
+    "azure": {
+      "env": [
+        "AZURE_OPENAI_API_KEY"
+      ]
+    },
+    // Bedrock reads AWS_BEARER_TOKEN_BEDROCK directly from the environment.
+    "amazon-bedrock": {},
     "airap": {
       "package": "aisdk:@ai-sdk/openai-compatible",
       "name": "NCHC TAIWAN AI RAP",
