@@ -77,3 +77,12 @@ if command -v npx >/dev/null 2>&1; then
 else
     echo "install_skills: npx not found; skipping agent-browser skill" >&2
 fi
+
+# Install hc-tui skill via official registry (https://skills.sh)
+# 官方指令：npx skills add followcat/hc-tui，統一安裝到 ~/.agents/skills
+mkdir -p ~/.agents/skills
+if command -v npx >/dev/null 2>&1; then
+    npx -y skills add followcat/hc-tui -g -y || echo "install_skills: warning: failed to install hc-tui skill" >&2
+else
+    echo "install_skills: npx not found; skipping hc-tui skill" >&2
+fi
