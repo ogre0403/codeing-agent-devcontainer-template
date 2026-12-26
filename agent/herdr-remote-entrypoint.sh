@@ -109,15 +109,16 @@ _dump_core_log() {
 _SHUTTING_DOWN=0
 _WAIT_PID=""
 
-_probe_hc_status() {
+_run_hc_server_command() {
     _hard_deadline="${1:-}"
+    _server_command="${2:-status}"
     if [ "$_SHUTTING_DOWN" -eq 1 ]; then
         return 1
     fi
     _probe_rc=0
     # Run probe + strict JSON validation inside a single interruptible python3 process
     # using the exact absolute monotonic deadline (no mktemp or startup drift).
-    python3 - "$_hard_deadline" <<'PY' &
+    python3 - "$_hard_deadline" "$_server_command" <<'PY' &
 import json
 import os
 import signal
@@ -127,6 +128,7 @@ import time
 
 deadline_arg = sys.argv[1]
 hard_deadline = float(deadline_arg) if deadline_arg else None
+server_command = sys.argv[2]
 proc = None
 
 def _on_sig(signum, frame):
@@ -141,7 +143,7 @@ signal.signal(signal.SIGTERM, _on_sig)
 signal.signal(signal.SIGINT, _on_sig)
 
 now = time.monotonic()
-effective_end = now + 2.0
+effective_end = now + (7.0 if server_command == "start" else 2.0)
 if hard_deadline is not None and hard_deadline < effective_end:
     effective_end = hard_deadline
 
@@ -150,13 +152,13 @@ if now >= effective_end:
     sys.exit(124)
 
 remaining = effective_end - now
-grace = min(0.5, remaining * 0.25)
+grace = min(2.0, remaining * 0.3) if server_command == "start" else min(0.5, remaining * 0.25)
 term_at = max(now, effective_end - grace)
 
 proc = subprocess.Popen(
-    ["/usr/local/bin/hc", "server", "status", "--json"],
+    ["/usr/local/bin/hc", "server", server_command, "--json"],
     stdout=subprocess.PIPE,
-    stderr=subprocess.DEVNULL,
+    stderr=None if server_command == "start" else subprocess.DEVNULL,
     text=True,
     start_new_session=True,
     close_fds=True,
@@ -238,51 +240,59 @@ _shutdown() {
 trap '_shutdown SIGTERM' TERM
 trap '_shutdown SIGINT' INT
 
-# --- Start herdr-core server -----------------------------------------------
-echo "herdr-remote-entrypoint: starting herdr-core server (user=$(id -un) uid=$(id -u) gid=$(id -g) session=${HC_SESSION} cwd=$(pwd))" >&2
-_start_rc=0
-# Run in background + wait so SIGTERM/SIGINT interrupts startup immediately.
-timeout -k 2 5 /usr/local/bin/hc server start >&2 &
-_WAIT_PID=$!
-wait "$_WAIT_PID" || _start_rc=$?
-_WAIT_PID=""
-if [ "$_SHUTTING_DOWN" -eq 1 ]; then
-    exit 0
-fi
-if [ "$_start_rc" -ne 0 ]; then
-    echo "herdr-remote-entrypoint: warning: hc server start returned rc=${_start_rc}; polling status..." >&2
-fi
-
-_ready=0
-_deadline="$(python3 -c 'import time; print(f"{time.monotonic() + 10.0:.6f}")')"
-while :; do
+_start_persistent_core() {
+    _start_rc=0
+    # Run in background + wait so SIGTERM/SIGINT interrupts startup immediately.
+    timeout -k 2 5 /usr/local/bin/hc server start >&2 &
+    _WAIT_PID=$!
+    wait "$_WAIT_PID" || _start_rc=$?
+    _WAIT_PID=""
     if [ "$_SHUTTING_DOWN" -eq 1 ]; then
         exit 0
     fi
-    if ! python3 -c 'import sys, time; sys.exit(0 if time.monotonic() < float(sys.argv[1]) else 1)' "$_deadline"; then
-        break
+    if [ "$_start_rc" -ne 0 ]; then
+        echo "herdr-remote-entrypoint: warning: hc server start returned rc=${_start_rc}; polling status..." >&2
     fi
-    if _probe_hc_status "$_deadline" && python3 -c 'import sys, time; sys.exit(0 if time.monotonic() <= float(sys.argv[1]) else 1)' "$_deadline"; then
-        _ready=1
-        break
-    fi
-    _sleep_dur="$(python3 -c '
+
+    _deadline="$(python3 -c 'import time; print(f"{time.monotonic() + 10.0:.6f}")')"
+    while :; do
+        if [ "$_SHUTTING_DOWN" -eq 1 ]; then
+            exit 0
+        fi
+        if ! python3 -c 'import sys, time; sys.exit(0 if time.monotonic() < float(sys.argv[1]) else 1)' "$_deadline"; then
+            break
+        fi
+        if _run_hc_server_command "$_deadline" && python3 -c 'import sys, time; sys.exit(0 if time.monotonic() <= float(sys.argv[1]) else 1)' "$_deadline"; then
+            return 0
+        fi
+        _sleep_dur="$(python3 -c '
 import sys, time
 rem = float(sys.argv[1]) - time.monotonic()
 if rem <= 0:
     sys.exit(1)
 print(f"{min(0.25, rem):.3f}")
 ' "$_deadline" 2>/dev/null)" || break
-    sleep "$_sleep_dur" &
-    _WAIT_PID=$!
-    wait "$_WAIT_PID" 2>/dev/null || true
-    _WAIT_PID=""
-done
-
-if [ "$_ready" -ne 1 ]; then
+        sleep "$_sleep_dur" &
+        _WAIT_PID=$!
+        wait "$_WAIT_PID" 2>/dev/null || true
+        _WAIT_PID=""
+    done
     echo "herdr-remote-entrypoint: herdr-core server did not become ready within 10s" >&2
     _dump_core_log
     exit 1
+}
+
+# --- Start herdr-core server -----------------------------------------------
+echo "herdr-remote-entrypoint: starting herdr-core server (user=$(id -un) uid=$(id -u) gid=$(id -g) session=${HC_SESSION} cwd=$(pwd))" >&2
+if [ "${CODING_AGENT_WAIT_FOR_CORE_READY:-}" = 1 ]; then
+    if ! _run_hc_server_command "" start; then
+        echo "herdr-remote-entrypoint: hc server start did not return a valid readiness response" >&2
+        _dump_core_log
+        exit 1
+    fi
+    : > "${XDG_STATE_HOME}/herdr-core/.coding-agent-ready"
+else
+    _start_persistent_core
 fi
 
 echo "herdr-remote-entrypoint: herdr-core server ready" >&2
@@ -299,7 +309,7 @@ while :; do
     if [ "$_SHUTTING_DOWN" -eq 1 ]; then
         exit 0
     fi
-    if _probe_hc_status; then
+    if _run_hc_server_command; then
         if [ "$_failures" -gt 0 ]; then
             echo "herdr-remote-entrypoint: herdr-core server recovered after ${_failures} failed probe(s)" >&2
         fi

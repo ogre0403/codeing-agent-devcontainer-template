@@ -19,6 +19,24 @@ abs_path() {
   ( CDPATH= cd -- "$_abs_dir" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$_abs_base" )
 }
 
+# Bound Docker CLI calls without requiring GNU timeout on the host.
+_coding_agent_docker_probe() {
+  local deadline="$1" pid
+  shift
+  (( SECONDS < deadline )) || return 124
+  docker "$@" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( SECONDS >= deadline )); then
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 0.05
+  done
+  wait "$pid"
+}
+
 coding-agent() {
   local dir_name
   dir_name="$(basename -- "$PWD")"
@@ -252,6 +270,7 @@ coding-agent() {
     -e HC_SOCKET=
     -e XDG_RUNTIME_DIR=
     -e CODING_AGENT_ZOMBIE_FIX=1
+    -e CODING_AGENT_WAIT_FOR_CORE_READY=1
   )
 
   local target_workspace=""
@@ -313,15 +332,14 @@ coding-agent() {
     -e XDG_RUNTIME_DIR=
   )
 
-  # 等待容器內 herdr-core (hc server) 就緒（最多 20 秒）
+  # Only the entrypoint starts hc; querying hc status here can start it early.
   local ready=false
-  local attempt probe_out
-  for (( attempt = 1; attempt <= 80; attempt++ )); do
-    if [[ "$(docker inspect -f '{{.State.Running}}' "$container_name" 2>/dev/null || true)" != "true" ]]; then
+  local attempt deadline=$((SECONDS + 20))
+  for (( attempt = 1; attempt <= 80 && SECONDS < deadline; attempt++ )); do
+    if [[ "$(_coding_agent_docker_probe "$deadline" inspect -f '{{.State.Running}}' "$container_name" 2>/dev/null)" != "true" ]]; then
       break
     fi
-    probe_out="$(docker exec "${exec_args[@]}" "$container_name" /usr/local/bin/hc server status --json 2>/dev/null || true)"
-    if [[ -n "$probe_out" ]] && [[ "$probe_out" == *'"pid":'* ]] && [[ "$probe_out" == *'"version":'* ]] && [[ "$probe_out" != *'"error":'* ]]; then
+    if _coding_agent_docker_probe "$deadline" exec "${exec_args[@]}" "$container_name" test -f /opt/nvim-state/herdr-core/.coding-agent-ready >/dev/null 2>&1; then
       ready=true
       break
     fi
@@ -329,7 +347,7 @@ coding-agent() {
   done
 
   if [[ "$ready" != true ]]; then
-    printf '%s\n' "coding-agent: container $container_name failed to become ready (herdr-core did not start)" >&2
+    printf '%s\n' "coding-agent: container $container_name failed to become ready; rebuild an older image with make build-coding-agent" >&2
     docker logs --tail 50 "$container_name" >&2 2>&1 || true
     docker rm -f "$container_name" >/dev/null 2>&1 || true
     return 1

@@ -28,8 +28,24 @@ cat > "$MOCK_BIN/docker" <<'EOS'
 log="${MOCK_LOG:-/tmp/docker.log}"
 printf '%s\n' "$*" >> "$log"
 case "$1" in
-  inspect) echo "true" ;;
-  exec) echo '{"pid":12345,"version":"1.0.0"}' ;;
+  inspect)
+    if [ "${MOCK_READINESS:-}" = exited ] && grep -q '^exec ' "$log"; then
+      echo "false"
+    else
+      echo "true"
+    fi
+    ;;
+  exec)
+    case "$*" in
+      *' test -f /opt/nvim-state/herdr-core/.coding-agent-ready') ;;
+      *) exit 2 ;;
+    esac
+    case "${MOCK_READINESS:-}" in
+      delayed) [ "$(grep -c '^exec ' "$log")" -ge 3 ] ;;
+      timeout|exited) exit 1 ;;
+      *) exit 0 ;;
+    esac
+    ;;
   network) exit 0 ;;
   run) echo "mock-id" ;;
   rm) exit 0 ;;
@@ -53,7 +69,6 @@ ORIG_PATH="$PATH"
 ORIG_HOME="$HOME"
 ORIG_SHELL="${SHELL:-}"
 ORIG_ZDOTDIR="${ZDOTDIR:-}"
-mkdir -p /root/.ssh
 
 # Helper to run coding-agent with mock
 run_coding_agent() {
@@ -109,6 +124,36 @@ for combo in "no-args||" "single-network|--network mynet|" "multi-network|--netw
     diff -u "$bash_out.out" "$zsh_out.out" 2>&1 | head -n 10 >&2 || true
     diff -u "$bash_out.err" "$zsh_out.err" 2>&1 | head -n 10 >&2 || true
   fi
+done
+
+for shell_type in bash zsh; do
+  for readiness in delayed timeout exited; do
+    result="$MOCK_TMP/$shell_type-$readiness"
+    MOCK_READINESS="$readiness" run_coding_agent "$shell_type" "" "$TEST_PWD" "$result" "$result.log"
+    case "$readiness" in
+      delayed) expected_probes=3; expected_rc=0 ;;
+      timeout) expected_probes=80; expected_rc=1 ;;
+      exited) expected_probes=1; expected_rc=1 ;;
+    esac
+    if [ "$(cat "$result.rc")" != "$expected_rc" ] ||
+       [ "$(grep -c '^exec .* test -f /opt/nvim-state/herdr-core/.coding-agent-ready$' "$result.docker")" -ne "$expected_probes" ] ||
+       [ "$(grep -c '^exec ' "$result.docker")" -ne "$expected_probes" ] ||
+       ! grep -q '^run .* -e CODING_AGENT_WAIT_FOR_CORE_READY=1 ' "$result.docker"; then
+      fail "$shell_type $readiness uses only passive readiness probes"
+    elif [ "$expected_rc" -eq 0 ]; then
+      if grep -q 'hc machine add --name' "$result.out" && ! grep -q '^rm ' "$result.docker"; then
+        pass "$shell_type waits for readiness before reporting success"
+      else
+        fail "$shell_type delayed readiness output"
+      fi
+    elif grep -q '^rm -f ' "$result.docker" &&
+         ! grep -q 'hc machine add --name' "$result.out" &&
+         grep -q 'make build-coding-agent' "$result.err"; then
+      pass "$shell_type $readiness reports failure and cleans up"
+    else
+      fail "$shell_type $readiness failure handling"
+    fi
+  done
 done
 
 # Test 3: install-coding-agent --help

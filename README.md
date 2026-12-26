@@ -380,6 +380,8 @@ coding-agent --workspace-volume ../shared-lib \
 
 ### Install or update `coding-agent()`
 
+When updating `coding-agent`, rebuild the standalone image with `make build-coding-agent`, then rerun the shell installer and reload the target rc file. The launcher waits for a readiness signal from the updated image; pairing it with an older image fails the readiness check. Existing containers must be recreated to use the new startup behavior.
+
 The installer auto-detects the interactive shell that will load the rc file (parent process chain up to 3 levels via `ps -o comm=`, fallback to `basename $SHELL`; parent chain takes precedence) and installs to the appropriate default file (`$HOME/.bashrc` for bash, `${ZDOTDIR:-$HOME}/.zshrc` for zsh). Running it again updates the managed block without duplicates, and a bash install overwrites a previous zsh block in the same file (and vice versa) without leaving duplicate markers.
 
 ```shell
