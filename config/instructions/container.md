@@ -10,6 +10,10 @@
 - host 目錄掛進 `/workspaces/<repo>`，在容器內請操作 `/workspaces` 下路徑，不要用 host 絕對路徑
 - `/workspaces`、`$HOME` 的權限與 host 不同，寫檔後 host 上可能顯示為 `root:root`
 
+## 跨專案 codebase 查找
+- 若提到的 codebase 不在當前目錄，往上一層尋找，通常皆已一起掛載
+- 目錄為完整專案名稱，縮寫需自行對應，例如 `vps → virtualplatformservice`、`cs → cloudstorage`
+
 ## 網路
 - `localhost` 在容器內指向容器自己，不是 host；要連 host 服務請用 `host.docker.internal` 或 `0.250.250.254`
 
