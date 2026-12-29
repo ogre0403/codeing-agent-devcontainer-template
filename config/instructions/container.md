@@ -23,4 +23,9 @@
 
 ## 功能開發前
 - 先確認容器內有無所需工具（例如 `command -v <tool>` 檢查）
-- 缺工具時，可從 host 用 `docker exec` 以 root 身份進容器安裝（例如 `docker exec -u 0 -it <container> bash`）
+- 缺工具時，可直接用 `docker exec` 以 root 身份進 `coding-agent` 容器安裝（本容器為 docker-outside-of-docker，可直接執行 `docker` 指令，無需回到 host）
+
+### 缺少軟體時的安裝方式
+若容器內缺少所需工具，可直接用 `docker exec` 以 root 身份進入 `coding-agent` 容器自行安裝。取得容器時建議用 image 名稱查詢，較不易出錯，但不保證唯一，仍需自行判斷。
+
+> 注意：臨時安裝的套件在容器重建後會消失；若需長期保留，請更新 `Dockerfile` / `devcontainer.json`。
