@@ -17,9 +17,16 @@
 ## 網路
 - `localhost` 在容器內指向容器自己，不是 host；要連 host 服務請用 `host.docker.internal` 或 `0.250.250.254`
 
+## Host 操作
+- 需對 host 本身做操作時，只能透過 SSH 連到實體 host 執行，不可直接假設容器內即是 host 環境
+- Host IP 依容器 network 模式而定：`bridge` 用容器 network 的 gateway；`host` network 用 host 的 private IP（需實際查詢）
+
 ## Docker
 - 本容器是 docker-outside-of-docker，透過掛入 host 的 `/var/run/docker.sock` 執行 `docker` 指令，實際跑在 host 上
 - `docker run -v` / `docker compose` 的路徑掛載請寫 host 路徑，不是容器內的路徑，否則 host 找不到路徑會掛載失敗
+
+## 節省 Token
+- 優先用 `rtk` 和 `codegraph` 節省 token：CLI 輸出走 `rtk`，查 code 走 `codegraph`，避免原生指令的大量冗餘輸出
 
 ## 功能開發前
 - 先確認容器內有無所需工具（例如 `command -v <tool>` 檢查）
