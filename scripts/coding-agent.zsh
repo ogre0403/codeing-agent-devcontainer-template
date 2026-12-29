@@ -206,6 +206,10 @@ coding-agent() {
     -v "${CODING_AGENT_NVIM_CACHE_VOLUME:-opencode_nvim_cache}:/opt/nvim-cache"
   )
 
+  # 主機 hostname，帶入容器內
+  local host_hostname
+  host_hostname="$(hostname 2>/dev/null || printf '%s' "${HOSTNAME:-}")"
+
   # 共用 container 參數（背景常駐 herdr-core daemon 模式）
   local common_run_args=(
     --security-opt=seccomp=unconfined
@@ -238,6 +242,10 @@ coding-agent() {
     -e CODING_AGENT_ZOMBIE_FIX=1
     -e CODING_AGENT_WAIT_FOR_CORE_READY=1
   )
+  # 將當前主機 hostname 帶入容器（--network host 時不適用，與 hostname 互斥）
+  if [[ "$host_network" != true && -n "$host_hostname" ]]; then
+    common_run_args+=(--hostname "$host_hostname")
+  fi
 
   local target_workspace=""
   if [[ "$no_default_workspace" == true ]]; then
