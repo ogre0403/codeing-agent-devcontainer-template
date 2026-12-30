@@ -1,5 +1,7 @@
 # Bound Docker CLI calls without requiring GNU timeout on the host.
 _coding_agent_docker_probe() {
+  emulate -L zsh
+  setopt LOCAL_OPTIONS NO_NOTIFY NO_MONITOR
   local deadline="$1" pid
   shift
   (( SECONDS < deadline )) || return 124
