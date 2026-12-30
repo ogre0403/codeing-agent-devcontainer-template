@@ -27,9 +27,6 @@ if [ "$#" -gt 0 ]; then
     exec "$@"
 fi
 
-mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
-chmod 0777 "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
-
 if [ -n "${WORKSPACE_FOLDER:-}" ] && [ -d "$WORKSPACE_FOLDER" ]; then
     cd "$WORKSPACE_FOLDER"
 fi

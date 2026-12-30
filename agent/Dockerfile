@@ -709,7 +709,7 @@ RUN if [ "${INSTALL_CODEX}" = "true" ]; then \
         if [ -f /usr/local/bin/codex ]; then strip /usr/local/bin/codex 2>/dev/null || true; fi; \
         find /opt/codex -type d -name .git -prune -exec rm -rf {} + 2>/dev/null || true; \
         find /opt/codex -type d \( -name tests -o -name test -o -name assets -o -name voice -o -name voices \) -prune -exec rm -rf {} + 2>/dev/null || true; \
-        chmod -R a+rX /opt/codex 2>/dev/null || true; \
+        chown -R root:root /opt/codex && chmod -R u=rwX,go=rX /opt/codex; \
     fi
 
 RUN if [ "${INSTALL_OPENCODE}" = "true" ]; then \
@@ -721,6 +721,51 @@ RUN if [ "${INSTALL_OPENCODE}" = "true" ]; then \
 RUN if [ "${INSTALL_RTK}" = "true" ]; then \
         curl -fsSL "https://raw.githubusercontent.com/rtk-ai/rtk/${RTK_VERSION}/install.sh" | RTK_VERSION="${RTK_VERSION}" RTK_INSTALL_DIR=/usr/local/bin sh; \
         if [ -f /usr/local/bin/rtk ]; then strip /usr/local/bin/rtk 2>/dev/null || true; fi; \
+        rm -rf /tmp/rtk-bake /opt/rtk; \
+        mkdir -p /tmp/rtk-bake/{home,config,data,state,cache,tmp,work} /opt/rtk/templates/{codex,copilot/hooks,opencode,claude}; \
+        ( \
+            cd /tmp/rtk-bake/work && \
+            env -i \
+                PATH=/usr/local/bin:/usr/bin:/bin \
+                HOME=/tmp/rtk-bake/home \
+                XDG_CONFIG_HOME=/tmp/rtk-bake/config \
+                XDG_DATA_HOME=/tmp/rtk-bake/data \
+                XDG_STATE_HOME=/tmp/rtk-bake/state \
+                XDG_CACHE_HOME=/tmp/rtk-bake/cache \
+                TMPDIR=/tmp/rtk-bake/tmp \
+                PAGER=cat \
+                LANG=C.UTF-8 \
+                LC_ALL=C.UTF-8 \
+                /bin/bash -euo pipefail -c ' \
+                    rtk telemetry disable; \
+                    rtk init -g --codex; \
+                    rtk init -g --copilot; \
+                    rtk init -g --opencode --auto-patch; \
+                    rtk init -g --auto-patch \
+                ' \
+        ); \
+        install -m 0644 /tmp/rtk-bake/config/rtk/config.toml /opt/rtk/config.toml; \
+        install -m 0644 /tmp/rtk-bake/config/rtk/filters.toml /opt/rtk/filters.toml; \
+        install -m 0644 /tmp/rtk-bake/home/.codex/RTK.md /opt/rtk/templates/codex/RTK.md; \
+        install -m 0644 /tmp/rtk-bake/home/.codex/hooks.json /opt/rtk/templates/codex/hooks.json; \
+        install -m 0644 /tmp/rtk-bake/home/.copilot/copilot-instructions.md /opt/rtk/templates/copilot/copilot-instructions.md; \
+        install -m 0644 /tmp/rtk-bake/home/.copilot/hooks/rtk-rewrite.json /opt/rtk/templates/copilot/hooks/rtk-rewrite.json; \
+        install -m 0644 /tmp/rtk-bake/home/.config/opencode/plugins/rtk.ts /opt/rtk/templates/opencode/rtk.ts; \
+        install -m 0644 /tmp/rtk-bake/home/.claude/RTK.md /opt/rtk/templates/claude/RTK.md; \
+        install -m 0644 /tmp/rtk-bake/home/.claude/settings.json /opt/rtk/templates/claude/settings.json; \
+        [ "$(grep -c '^consent_date = "' /opt/rtk/config.toml)" = 1 ]; \
+        sed -i 's/^consent_date = .*/consent_date = "1970-01-01T00:00:00Z"/' /opt/rtk/config.toml; \
+        for f in config.toml filters.toml templates/codex/{RTK.md,hooks.json} templates/copilot/{copilot-instructions.md,hooks/rtk-rewrite.json} templates/opencode/rtk.ts templates/claude/{RTK.md,settings.json}; do \
+            [ -s "/opt/rtk/$f" ] || { echo "missing RTK template: $f" >&2; exit 1; }; \
+            case "$f" in *.json) python3 -m json.tool "/opt/rtk/$f" >/dev/null ;; esac; \
+        done; \
+        if grep -rnE '/tmp/rtk-bake|/root/|/home/' /opt/rtk; then echo "RTK templates leak build paths" >&2; exit 1; fi; \
+        python3 -c 'import tomllib; t = tomllib.load(open("/opt/rtk/config.toml", "rb"))["telemetry"]; assert t["enabled"] is False and t["consent_date"] == "1970-01-01T00:00:00Z", t; tomllib.load(open("/opt/rtk/filters.toml", "rb"))'; \
+        if [ -e /opt/nvim-data/rtk ]; then echo "/opt/nvim-data/rtk must not be baked" >&2; exit 1; fi; \
+        chown -R root:root /opt/rtk && chmod -R u=rwX,go=rX /opt/rtk; \
+        rm -rf /tmp/rtk-bake; \
+    else \
+        rm -rf /opt/rtk; \
     fi
 
 RUN if [ "${INSTALL_CODEGRAPH}" = "true" ]; then \
@@ -771,7 +816,10 @@ COPY config/instructions/container.md /opt/coding-agent/instructions.md
 # 注意：重型目錄（/opt/nvim-data, /opt/nvim-state, /opt/nvim-cache, /opt/codex, /opt/codegraph）
 # 已在各自創建層處理權限或由 common.sh 依需求逐一修復（避免 640M copy-up 膨脹 + 啟動 255s 延遲），此處僅保留輕量目錄創建。
 RUN mkdir -p /usr/local/lib/coding-agent /opt/opencode /opt/codegpt /opt/codegraph /opt/nvim-cache /opt/gh /opt/glab /opt/glab-cli /opt/agent-browser /opt/tig /workspaces && \
-    chmod 0777 /opt /workspaces 2>/dev/null || true && \
+    install -d -m 0755 -o root -g root /etc/codex && \
+    chown root:root /opt && \
+    chmod 1777 /opt && \
+    chmod 0777 /workspaces 2>/dev/null || true && \
     chmod 0777 /opt/gh /opt/glab-cli 2>/dev/null || true && \
     chmod 0755 /usr/local/lib/coding-agent 2>/dev/null || true && \
     chmod 0755 /usr/local/bin/opencode /usr/local/bin/openstack 2>/dev/null || true
@@ -784,12 +832,18 @@ COPY --chmod=0755 agent/install_skills.sh /usr/local/bin/install_skills.sh
 COPY --chmod=0755 scripts/init-workspace.sh /usr/local/bin/init-workspace.sh
 COPY --chmod=0644 agent/lib/common.sh /usr/local/lib/coding-agent/common.sh
 COPY --chmod=0755 agent/git-askpass.sh /usr/local/bin/git-askpass
+COPY --chmod=0644 config/codex/requirements.toml /etc/codex/requirements.toml
 COPY --chmod=0644 config/opencode/opencode.json /opt/opencode/opencode.json
 COPY --chmod=0644 config/opencode/cli.json /opt/opencode/cli.json
 COPY --chmod=0644 config/codegpt/codegpt.yaml /opt/codegpt/codegpt.yaml
 COPY --chmod=0644 config/tig/config /opt/tig/config
 RUN ln -sfn config /opt/tig/tigrc
 RUN ln -sf /usr/local/bin/init-workspace.sh /usr/local/bin/init-workspace
+
+# Codex managed policy lives in /etc/codex; clean up when disabled.
+RUN if [ "${INSTALL_CODEX}" != "true" ]; then \
+        rm -rf /etc/codex; \
+    fi
 
 # CodeGPT ignores XDG_CONFIG_HOME, so point every invocation at the managed
 # config through the `codegpt` shell alias instead of duplicating the file.
@@ -810,6 +864,7 @@ ENV PATH="/root/.local/bin:${PATH}" \
     XDG_DATA_HOME="/opt/nvim-data" \
     XDG_STATE_HOME="/opt/nvim-state" \
     GH_CONFIG_DIR="/opt/gh" \
+    RTK_TELEMETRY_DISABLED="1" \
     LANG="C.UTF-8" \
     LANGUAGE="C.UTF-8" \
     LC_CTYPE="C.UTF-8" \

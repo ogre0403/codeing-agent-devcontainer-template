@@ -84,9 +84,6 @@ if _is_host_user_enabled; then
     unset _expected_user _actual_uid _actual_gid _actual_user _expected_docker_gid
 fi
 
-mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
-chmod 0777 "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
-
 if [ -n "${WORKSPACE_FOLDER:-}" ] && [ -d "$WORKSPACE_FOLDER" ]; then
     cd "$WORKSPACE_FOLDER"
 elif [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then
@@ -290,7 +287,10 @@ if [ "${CODING_AGENT_WAIT_FOR_CORE_READY:-}" = 1 ]; then
         _dump_core_log
         exit 1
     fi
-    : > "${XDG_STATE_HOME}/herdr-core/.coding-agent-ready"
+    # Never write through a symlink or hardlink left in a persisted volume.
+    _ready_marker="${XDG_STATE_HOME}/herdr-core/.coding-agent-ready"
+    rm -f "$_ready_marker"
+    ( set -C; : > "$_ready_marker" )
 else
     _start_persistent_core
 fi
