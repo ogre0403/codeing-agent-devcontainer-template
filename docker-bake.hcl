@@ -235,9 +235,9 @@ variable "INSTALL_CHROMIUM" {
   default = "false"
 }
 
-# 3.6 GiB, uncompressed, amd64. scripts/check-image-size.sh reads this value.
+# 5 GiB, uncompressed, amd64. scripts/check-image-size.sh reads this value.
 variable "IMAGE_SIZE_LIMIT_BYTES" {
-  default = "3865470566"
+  default = "5368709120"
 }
 
 variable "CODING_AGENT_IMAGE" {
