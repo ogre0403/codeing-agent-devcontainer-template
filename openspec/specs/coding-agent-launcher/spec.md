@@ -8,12 +8,12 @@
 
 ### Requirement: 容器啟動必須防止 zombie 殘留
 
-`coding-agent()` 啟動的背景 daemon 容器（`--rm --init -d` + `herdr-remote-entrypoint`）SHALL NOT 在 `hc server` 就緒後於容器內留下 `<defunct>` zombie process；所有由 entrypoint 背景任務（例如 `initialize_rtk`）產生的子進程 MUST 透過 daemon 化使 supervisor `sh`（`setsid sh -c 'rtk ...'`）的父進程為 PID 1 的 `tini`，且中間進程 SHALL 由 entrypoint shell 同步回收，不殘留於前景監控進程；supervisor SHALL 負責等待其 `rtk` 子進程並最終由 `tini` 回收。
+`coding-agent()` 啟動的背景 daemon 容器（`--rm --init -d` + `herdr-remote-entrypoint`）SHALL NOT 在 `hc server` 就緒後於容器內留下 `<defunct>` zombie process；`agent/lib/common.sh` 的 `initialize_rtk` MUST 改採無背景子行程模式——當 `INSTALL_RTK=true`（`/opt/rtk/templates` 存在）時執行具單檔 `1 MiB` 實際有界讀取上限（最多讀取 `1 MiB + 1 byte`）與可中斷操作 `5 秒` 預算之同步模板合併，當 `INSTALL_RTK=false` 時立即無警告略過（皆不啟動 `setsid sh -c 'rtk ...'` supervisor 或背景 `rtk` 子進程），維持 `--init` 與 `CODING_AGENT_ZOMBIE_FIX=1` 既有啟動參數相容性並消除殘留背景進程對管線 EOF 與 zombie 的影響。
 
 #### Scenario: 單一網路啟動無 zombie
 
 - **WHEN** 使用者執行 `coding-agent`（無額外 `--network` 或單一 `--network`）
-- **THEN** 容器 SHALL 以 `--rm --init -d` 背景 daemon 模式啟動 `herdr-remote-entrypoint`（無前景互動 shell），且 `initialize_rtk` 的 supervisor `sh` SHALL 以 daemon 化方式啟動，使其 PPID 為 1
+- **THEN** 容器 SHALL 以 `--rm --init -d` 背景 daemon 模式啟動 `herdr-remote-entrypoint`（無前景互動 shell），且 `initialize_rtk` SHALL 於入口內完成同步模板合併或（`INSTALL_RTK=false` 時）無警告略過，不留下背景 supervisor `sh` 或 `rtk` 子進程
 - **AND** 容器就緒後 SHALL 輸出可直接供 `hc` / `hc-tui` / `herdr-app` 接入的 `hc machine add --name <alias> --via 'docker exec -i ... sh -c'` 指令，且容器內 `ps -o stat,cmd` SHALL NOT 顯示 `Z` 狀態
 
 #### Scenario: 多網路啟動無 zombie
@@ -25,10 +25,10 @@
 
 #### Scenario: 背景初始化不阻塞啟動且不殘留
 
-- **WHEN** `agent/lib/common.sh` 的 `initialize_rtk` 以 daemon 化背景方式執行
-- **THEN** 該 supervisor `sh` 結束後 SHALL 被 PID 1 的 `tini` 回收，且 supervisor 會等待其 `rtk` 子進程完成
-- **AND** 常駐 `hc server` 的啟動時間與 `--via` 接入行為 SHALL 不被阻塞
-- **AND** 僅當 `CODING_AGENT_ZOMBIE_FIX=1` 時啟用此 daemon 化，其他 entrypoint（例如 `nvim`）仍沿用原有行為
+- **WHEN** 任一容器入口（含 `herdr-remote-entrypoint`、`herdr-entrypoint`、`nvim-entrypoint` 與 `agent-entrypoint`，無論是否設定 `CODING_AGENT_ZOMBIE_FIX=1`，且涵蓋 `INSTALL_RTK=true` 與 `INSTALL_RTK=false`）執行 `common_init` 內的 `initialize_rtk`（包含超大／增長中檔案、可中斷逾時或 I/O 失敗之降級情境）
+- **THEN** `INSTALL_RTK=false` 時 SHALL 立即無警告略過；`INSTALL_RTK=true` 時 SHALL 以每檔最多讀取 `1 MiB + 1 byte` 之實際有界讀取與可中斷操作 `5 秒` 預算完成同步模板合併或印警告降級返回（不啟動任何背景 supervisor `sh` 或背景 `rtk` 子進程，不殘留背景行程持有 stdout/stderr 管線或產生 zombie；核心態不可中斷 D-state I/O 屬 OS 層限制）
+- **AND** `common_init` 完成後 `hc server` 就緒、呼叫端管線 EOF、`--via` 接入與 `docker stop` 優雅退出 SHALL 不受殘留背景行程阻塞
+
 
 ### Requirement: 啟動參數與使用者介面保持相容
 
